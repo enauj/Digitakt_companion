@@ -1,5 +1,7 @@
 #pragma once
 #include "PixelEditor.h"
+#include "MidiPorts.h"
+#include <map>
 
 class MainComponent final : public juce::Component, private juce::Timer
 {
@@ -8,10 +10,10 @@ public:
     ~MainComponent() override;
     void resized() override;
 private:
-    void showSettings(bool recorder=false);
+    void showSettings(int tab=-1);
     void timerCallback() override;
-    void selectMidi(const juce::String&);
-    void selectMidiOutput(const juce::String&);
+    void refreshPorts();
+    void disconnectPorts();
     juce::File sessionFile() const;
     juce::AudioDeviceManager devices;
     class DevicePlayer final : public juce::AudioProcessorPlayer
@@ -24,11 +26,12 @@ private:
     } player;
     CompanionProcessor processor;
     std::unique_ptr<PixelEditor> editor;
-    juce::String midiIdentifier;
-    juce::String outputIdentifier;
-    std::unique_ptr<juce::MidiOutput> midiOutput;
+    companion::MidiPorts ports;
+    std::map<juce::String,std::unique_ptr<companion::MidiFeed>> feeds;
+    std::map<juce::String,std::unique_ptr<juce::MidiOutput>> outputs;
+    juce::MidiOutput *control=nullptr,*clockPort=nullptr;
+    std::atomic<bool> sentStart{false};
     int reconnectTicks=0;
-    bool midiDisconnected = false;
     juce::Component::SafePointer<juce::DialogWindow> settings;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainComponent)
 };

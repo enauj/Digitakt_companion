@@ -4,8 +4,8 @@
 #include <atomic>
 #include <cmath>
 
-// Audio-clock transport. Standalone sends only generated clock/transport, never
-// echoes its MIDI input. A MidiOutput background thread schedules sample offsets.
+// Audio-clock transport. External forwarding is opt-in in the standalone router.
+// A MidiOutput background thread schedules sample offsets.
 class TransportClock
 {
 public:
@@ -14,9 +14,12 @@ public:
     std::atomic<double> tempo {120};
     std::atomic<bool> running {false},available {false};
     std::atomic<double> bpm {120},beat {0},displayBpm {120};
+    // Reconnected receivers need a transport command even when our playhead is already moving.
+    void resumeOutput() {resumePending.store(true);}
     void requestStart() {command.store(1);}
     void requestContinue() {command.store(2);}
     void requestStop() {command.store(3);}
+    void requestToggle() {int pending=command.load();for(;;){bool intended=pending==1||pending==2?true:pending==3?false:running.load();if(command.compare_exchange_weak(pending,intended?3:1))return;}}
     void setTempo(double value) {if(std::isfinite(value))tempo.store(juce::jlimit(20.,300.,value));}
     void reset()
     {
@@ -45,6 +48,7 @@ public:
         if(stopPending.exchange(false))output.addEvent(juce::MidiMessage::midiStop(),0);
         if(resetPending.exchange(false)){nextPulse=elapsed;lastPulse=-1;historyCount=historyHead=0;lastSource=mode;displayFrames=0;currentBeat=0;}
         int action=command.exchange(0);
+        const bool resume=resumePending.exchange(false);
         if(lastSource!=mode)
         {
             if(lastSource==companion&&running.load())output.addEvent(juce::MidiMessage::midiStop(),0);
@@ -53,6 +57,7 @@ public:
         if(mode==companion)
         {
             bpm.store(tempo.load());available.store(true);
+            if(resume&&action==0&&running.load())output.addEvent(juce::MidiMessage::midiContinue(),0);
             if(action==1){currentBeat=0;nextPulse=elapsed;running.store(true);restart=true;output.addEvent(juce::MidiMessage::midiStart(),0);}
             if(action==2){running.store(true);nextPulse=elapsed;output.addEvent(juce::MidiMessage::midiContinue(),0);}
             if(action==3){running.store(false);output.addEvent(juce::MidiMessage::midiStop(),0);}
@@ -61,7 +66,12 @@ public:
             while(nextPulse<elapsed+frames){output.addEvent(juce::MidiMessage::midiClock(),juce::jlimit(0,frames-1,(int)std::llround(nextPulse-elapsed)));nextPulse+=interval;}
             if(running.load())currentBeat+=frames/rate*bpm.load()/60.;beat.store(currentBeat);
         }
-        else available.store(lastPulse>=0&&elapsed+frames-lastPulse<rate);
+        else {
+            if(action==1){currentBeat=0;beat.store(0);running.store(true);restart=true;output.addEvent(juce::MidiMessage::midiStart(),0);}
+            if(action==2){running.store(true);output.addEvent(juce::MidiMessage::midiContinue(),0);}
+            if(action==3){running.store(false);output.addEvent(juce::MidiMessage::midiStop(),0);}
+            available.store(lastPulse>=0&&elapsed+frames-lastPulse<rate);
+        }
         elapsed+=frames;displayFrames+=frames;
         if(displayFrames>=rate*.25){displayFrames=0;double rounded=std::round(bpm.load()*10)/10;if(std::abs(displayBpm.load()-rounded)>=.199||mode==companion)displayBpm.store(rounded);}
         return restart;
@@ -76,7 +86,7 @@ public:
 private:
     std::atomic<int> command {0};
     std::atomic<bool> resetPending {true};
-    std::atomic<bool> stopPending {false};
+    std::atomic<bool> stopPending {false},resumePending {false};
     std::array<double,25> history {};
     int historyCount=0,historyHead=0,lastSource=-1;
     double elapsed=0,nextPulse=0,lastPulse=-1,currentBeat=0,displayFrames=0;

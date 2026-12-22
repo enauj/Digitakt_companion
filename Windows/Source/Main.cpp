@@ -1,10 +1,11 @@
 #include "MainComponent.h"
+#include "AdventureAssets.h"
 
 class CompanionApplication final : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "Digitakt Companion"; }
-    const juce::String getApplicationVersion() override { return "0.9.0"; }
+    const juce::String getApplicationVersion() override { return DTX_APP_VERSION; }
     bool moreThanOneInstanceAllowed() override { return false; }
     void initialise(const juce::String&) override { window = std::make_unique<Window>(getApplicationName()); }
     void shutdown() override { window.reset(); }
@@ -18,10 +19,11 @@ private:
             : DocumentWindow(name, juce::Colour(0xff101110), allButtons)
         {
             setUsingNativeTitleBar(true);
+            setIcon(copperwild::assets::icon());
             setContentOwned(new MainComponent(), true);
             setResizable(true, false);
-            setResizeLimits(720, 450, 1920, 1200);
-            getConstrainer()->setFixedAspectRatio(1.6);
+            setResizeLimits(756, PixelEditor::frameHeight*3/2, 2016, PixelEditor::frameHeight*4);
+            getConstrainer()->setFixedAspectRatio(PixelEditor::aspectRatio);
             centreWithSize(getWidth(), getHeight());
             setVisible(true);
         }

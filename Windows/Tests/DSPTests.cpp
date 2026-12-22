@@ -1,4 +1,5 @@
 #include "AudioDSP.h"
+#include "FilterDSP.h"
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -56,10 +57,51 @@ static double frequency(const std::vector<float>& audio,int from,int count,doubl
 {
     double first=-1,last=-1;int crossings=0;for(int i=from+1;i<from+count;++i)if(audio[(size_t)i-1]<=0&&audio[(size_t)i]>0){double at=i-1-audio[(size_t)i-1]/(audio[(size_t)i]-audio[(size_t)i-1]);if(first<0)first=at;last=at;++crossings;}require(crossings>=3,"frequency measurement has enough cycles");return (crossings-1)*rate/(last-first);
 }
+static double filterGain(double cutoff,double probe,double rate,double morph,bool legacy=false,int stages=1)
+{
+    auto c=dtx_filter_coefficients(cutoff,.18,rate);std::array<double,4> state1 {},state2 {};double output=0,input=0;
+    double f=std::min(.95,.98*(std::sqrt(c.k*c.k+4)-c.k));f=std::min(f,2*std::sin(3.141592653589793*cutoff/rate));
+    for(int n=0;n<(int)rate;++n){double x=std::sin(6.283185307179586*probe*n/rate),y;
+        if(legacy){state2[0]+=f*state1[0];double high=x-state2[0]-c.k*state1[0];state1[0]+=f*high;y=state1[0];}
+        else {y=dtx_filter_process(x,&state1[0],&state2[0],&c,morph);auto extra=dtx_filter_extra_section(c);for(int k=1;k<stages;++k)y=dtx_filter_process(y,&state1[(size_t)k],&state2[(size_t)k],&extra,morph)*dtx_filter_extra_morph_gain(morph);}
+        require(std::isfinite(y)&&std::abs(y)<100,"filter core stays finite before output clipping");if(n>=(int)(rate/2)){output+=y*y;input+=x*x;}}
+    return 10*std::log10(std::max(1.e-30,output/input));
+}
+static double nativeFilterEnergy(float type,int note,double rate,int stages=1)
+{
+    Synth s;cleanTone(s.handle);synth_set_filter_stages(s.handle,stages);synth_set_parameter(s.handle,8,(float)(std::log2(440./35)/9.1));synth_set_parameter(s.handle,9,.18f);synth_set_parameter(s.handle,10,type);synth_set_parameter(s.handle,20,.02f);s.note(note);
+    int count=(int)rate/2;std::vector<float> l((size_t)count),r((size_t)count);synth_render(s.handle,l.data(),r.data(),(uint32_t)count,rate);double result=0;for(int i=count/2;i<count;++i)result+=(double)l[(size_t)i]*l[(size_t)i];return result;
+}
+static void filterReport()
+{
+    require(dtx_filter_morph(63.f/127)==1&&dtx_filter_morph(64.f/127)==1&&dtx_filter_morph(.5)==1,"both centre MIDI values and exact midpoint select pure BP");
+    for(double rate:{44100.,48000.,96000.}){
+        double centre=filterGain(2000,2000,rate,1),low=filterGain(2000,100,rate,1),high=filterGain(2000,rate*.49,rate,1);
+        require(std::abs(centre+20*std::log10(.08+.82*1.65))<.00001&&low<centre-20&&high<centre-35,"BP rejects both low and near-Nyquist frequencies at every sample rate");
+        require(filterGain(2000,100,rate,0)>-1&&filterGain(2000,12000,rate,0)<-25&&filterGain(2000,100,rate,2)<-45&&filterGain(2000,12000,rate,2)>-1,"LP and HP retain correct endpoint pass/reject bands");
+        double bpLow=nativeFilterEnergy(.5f,45,rate),bpMid=nativeFilterEnergy(.5f,69,rate),bpHigh=nativeFilterEnergy(.5f,117,rate),hpHigh=nativeFilterEnergy(1,117,rate);
+        require(bpLow<bpMid*.25&&bpHigh<bpMid*.02&&bpHigh<hpHigh*.01,"actual synth signal chain rejects notes below and above BP centre");
+        require(std::abs(nativeFilterEnergy(63.f/127,69,rate)-bpMid)<1.e-10&&std::abs(nativeFilterEnergy(64.f/127,69,rate)-bpMid)<1.e-10,"native synth midpoint and both middle CC values render identically");
+        for(int engine=0;engine<3;++engine)for(float cutoff:{0.f,1.f})for(float resonance:{0.f,1.f})for(float type:{0.f,.5f,1.f}){Synth s;synth_set_engine(s.handle,engine);synth_set_parameter(s.handle,8,cutoff);synth_set_parameter(s.handle,9,resonance);synth_set_parameter(s.handle,10,type);s.note(69);energy(s.handle,4096,rate);}
+    }
+    for(double cutoff:{2000.,8000.})for(double probe:{12000.,20000.,23900.})std::printf("BP response cutoff=%.0f probe=%.0f Hz old=%.2f dB new=%.2f dB\n",cutoff,probe,filterGain(cutoff,probe,48000,1,true),filterGain(cutoff,probe,48000,1));
+    require(filterGain(8000,20000,48000,1)<-15&&filterGain(8000,23900,48000,1)<-45,"regression: high cutoff BP cannot amplify the top end as the old core did");
+    for(double rate:{44100.,48000.,96000.}){
+        double previous=1.e9,centre=filterGain(2000,2000,rate,1);
+        for(int stages=1;stages<=4;++stages){double high=filterGain(2000,8000,rate,0,false,stages);require(high<previous-15,"additional sections measurably steepen the LP rejection");previous=high;require(std::abs(filterGain(2000,2000,rate,1,false,stages)-centre)<.00001,"additional BP sections keep unity centre gain");}
+        require(nativeFilterEnergy(.5f,117,rate,4)<nativeFilterEnergy(.5f,117,rate,1)*.0001,"four-stage slope affects the real synth signal chain");
+        Synth s;cleanTone(s.handle);s.note(69);std::vector<float> l(4096),r(4096);synth_render(s.handle,l.data(),r.data(),4096,rate);
+        for(int stages:{2,4,1,3}){float before=l.back(),after=0,right=0;synth_set_filter_stages(s.handle,stages);synth_render(s.handle,&after,&right,1,rate);require(std::abs(before-after)<.000001,"slope changes preserve their first output sample with switch-and-ramp");synth_render(s.handle,l.data(),r.data(),4096,rate);}
+        for(int engine=0;engine<3;++engine)for(int stages:{1,4})for(float cutoff:{0.f,1.f}){Synth extreme;synth_set_engine(extreme.handle,engine);synth_set_filter_stages(extreme.handle,stages);synth_set_parameter(extreme.handle,8,cutoff);synth_set_parameter(extreme.handle,9,1);extreme.note(69);energy(extreme.handle,8192,rate);}
+    }
+    std::puts("PASS: four slope strengths, BP centre gain, actual synth rejection, stable extremes and continuous slope transitions at three sample rates");
+    std::puts("PASS: measured LP/BP/HP responses, centre CCs, actual synth band rejection and all engine/filter extremes at three sample rates");
+}
 int main(int argc,char** argv)
 {
     if(argc==2&&std::strcmp(argv[1],"--click-report")==0){clickReport(false);return 0;}
     clickReport(true);
+    filterReport();
     for(double rate:{44100.,48000.,96000.})
     {
         Synth s,reference;for(auto p:{s.handle,reference.handle}){cleanTone(p);synth_set_glide(p,1,std::sqrt(.05f));synth_handle_midi(p,0x98,57,100);energy(p,(int)(rate*.25),rate);}
@@ -142,6 +184,52 @@ int main(int argc,char** argv)
         energy(soft.handle, 8192, 48000); energy(loud.handle, 8192, 48000);
         synth_handle_midi(soft.handle, 0x88, 60, 0); synth_handle_midi(loud.handle, 0x88, 60, 0);
         require(energy(soft.handle, 2048, 48000) < energy(loud.handle, 2048, 48000) * .05, "release preserves captured note velocity");
+    }
+    {
+        Synth steady, decaying;
+        for(auto* voice:{steady.handle,decaying.handle})
+        {
+            synth_set_engine(voice,2);
+            synth_set_parameter(voice,35,.75f);
+            synth_set_parameter(voice,18,1.f);
+        }
+        synth_set_parameter(decaying.handle,DTX_FM_INDEX_DECAY,.2f);
+        steady.note(60);decaying.note(60);
+        float cleanL[512],cleanR[512],decayL[512],decayR[512];
+        synth_render(steady.handle,cleanL,cleanR,512,48000);
+        synth_render(decaying.handle,decayL,decayR,512,48000);
+        require(cleanL[0]==decayL[0],"FM index decay begins at the original index");
+        double difference=0,remaining=0;
+        for(int block=0;block<40;++block)
+        {
+            synth_render(steady.handle,cleanL,cleanR,512,48000);
+            synth_render(decaying.handle,decayL,decayR,512,48000);
+        }
+        for(int i=0;i<512;++i)
+        {
+            difference+=std::abs(cleanL[i]-decayL[i]);
+            remaining+=std::abs(decayL[i]);
+        }
+        require(difference>.1&&remaining>.1,"FM index decay changes sustained timbre while the note keeps sounding");
+    }
+
+    {
+        Synth fast, slow, freeFast, freeSlow;
+        for(auto* voice:{fast.handle,slow.handle,freeFast.handle,freeSlow.handle})
+        {
+            synth_set_parameter(voice,16,9.f/15);
+            synth_set_parameter(voice,18,1.f);
+        }
+        synth_set_envelope_clock(fast.handle,0,1,120);
+        synth_set_envelope_clock(slow.handle,0,1,60);
+        synth_set_envelope_clock(freeFast.handle,0,0,120);
+        synth_set_envelope_clock(freeSlow.handle,0,0,60);
+        fast.note(60);slow.note(60);freeFast.note(60);freeSlow.note(60);
+        const auto fastEnergy=energy(fast.handle,12000,48000);
+        const auto slowEnergy=energy(slow.handle,12000,48000);
+        require(fastEnergy>2*slowEnergy,"a synced attack is faster at twice the tempo");
+        require(energy(freeFast.handle,12000,48000)==energy(freeSlow.handle,12000,48000),
+            "free envelope timing remains independent of BPM");
     }
     std::puts("PASS: three engines, three sample rates, MIDI pages/channels, release, polyphony and panic");
 }

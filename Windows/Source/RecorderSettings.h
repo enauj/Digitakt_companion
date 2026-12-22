@@ -1,19 +1,20 @@
 #pragma once
 #include "Processor.h"
+#include "DisplayPalette.h"
 
 class RecorderSettings final : public juce::Component,private juce::Timer
 {
 public:
     RecorderSettings(CompanionProcessor& p,juce::AudioDeviceManager* d=nullptr):processor(p),devices(d)
     {
-        addAndMakeVisible(deviceLabel);for(auto* text:{&inputList,&outputList}){text->setMultiLine(true);text->setReadOnly(true);text->setScrollbarsShown(true);text->setFont(juce::Font(juce::FontOptions(12)));addAndMakeVisible(text);}
+        addAndMakeVisible(deviceLabel);for(auto* text:{&inputList,&outputList}){text->setColour(juce::TextEditor::textColourId,companion::display::text);text->setMultiLine(true);text->setReadOnly(true);text->setScrollbarsShown(true);text->setFont(juce::Font(juce::FontOptions(12)));addAndMakeVisible(text);}
         add.setButtonText("Add lane");mono.setButtonText("All mono");pairs.setButtonText("All pairs");clear.setButtonText("Clear lanes");enable.setButtonText("Enable assigned inputs");mix.setButtonText("Record Companion mix");
         for(auto* button:{&add,&mono,&pairs,&clear,&enable})addAndMakeVisible(button);addAndMakeVisible(mix);
-        add.onClick=[this]{if(!processor.recorder.isRecording())processor.recorderRouting.add();};mono.onClick=[this]{if(!processor.recorder.isRecording())processor.recorderRouting.assignAll(processor.recorderDevice(),false);};pairs.onClick=[this]{if(!processor.recorder.isRecording())processor.recorderRouting.assignAll(processor.recorderDevice(),true);};clear.onClick=[this]{if(processor.recorder.isRecording())return;auto plan=processor.recorderRouting.snapshot();plan.lanes.clear();processor.recorderRouting.replace(std::move(plan));};mix.onClick=[this]{if(!processor.recorder.isRecording())processor.recorderRouting.setRecordMix(mix.getToggleState());};
+        add.onClick=[this]{if(!processor.recorder.pendingFinalization())processor.recorderRouting.add();};mono.onClick=[this]{if(!processor.recorder.pendingFinalization())processor.recorderRouting.assignAll(processor.recorderDevice(),false);};pairs.onClick=[this]{if(!processor.recorder.pendingFinalization())processor.recorderRouting.assignAll(processor.recorderDevice(),true);};clear.onClick=[this]{if(processor.recorder.pendingFinalization())return;auto plan=processor.recorderRouting.snapshot();plan.lanes.clear();processor.recorderRouting.replace(std::move(plan));};mix.onClick=[this]{if(!processor.recorder.pendingFinalization())processor.recorderRouting.setRecordMix(mix.getToggleState());};
         enable.onClick=[this]{enableAssigned();};
         headings.setText("ARM   FILE / LANE NAME             FORMAT       INPUT / LEFT                         RIGHT (STEREO)",juce::dontSendNotification);addAndMakeVisible(headings);
         viewport.setViewedComponent(&rows,false);addAndMakeVisible(viewport);addAndMakeVisible(status);
-        for(int i=0;i<2;++i){monitorLabels[(size_t)i].setText(i==0?"Monitor left":"Monitor right",juce::dontSendNotification);addAndMakeVisible(monitorLabels[(size_t)i]);addAndMakeVisible(monitor[(size_t)i]);monitor[(size_t)i].onChange=[this,i]{if(!processor.recorder.isRecording())processor.monitorInputs[(size_t)i].store(monitor[(size_t)i].getSelectedId()-2);};}
+        for(int i=0;i<2;++i){monitorLabels[(size_t)i].setText(i==0?"Monitor left":"Monitor right",juce::dontSendNotification);addAndMakeVisible(monitorLabels[(size_t)i]);addAndMakeVisible(monitor[(size_t)i]);monitor[(size_t)i].onChange=[this,i]{if(!processor.recorder.pendingFinalization())processor.monitorInputs[(size_t)i].store(monitor[(size_t)i].getSelectedId()-2);};}
         setSize(760,640);refresh();startTimer(500);
     }
     void resized() override
@@ -29,9 +30,10 @@ private:
         LaneRow(RecorderSettings& o,int i):owner(o),index(i)
         {
             for(juce::Component* c:std::array<juce::Component*,6>{{&armed,&name,&format,&left,&right,&remove}})addAndMakeVisible(c);format.addItem("Mono",1);format.addItem("Stereo",2);
-            auto edit=[this](auto function){if(owner.processor.recorder.isRecording())return;auto plan=owner.processor.recorderRouting.snapshot();if(index>=(int)plan.lanes.size())return;auto lane=plan.lanes[(size_t)index];function(lane);owner.processor.recorderRouting.edit(index,lane);};
+            name.setColour(juce::TextEditor::textColourId,companion::display::yellow);
+            auto edit=[this](auto function){if(owner.processor.recorder.pendingFinalization())return;auto plan=owner.processor.recorderRouting.snapshot();if(index>=(int)plan.lanes.size())return;auto lane=plan.lanes[(size_t)index];function(lane);owner.processor.recorderRouting.edit(index,lane);};
             armed.onClick=[this,edit]{edit([this](auto& lane){lane.armed=armed.getToggleState();});};name.onTextChange=[this,edit]{edit([this](auto& lane){lane.name=name.getText().substring(0,64);});};format.onChange=[this,edit]{edit([this](auto& lane){lane.stereo=format.getSelectedId()==2;});};
-            left.onChange=[this,edit]{if(left.getSelectedId()<1000)edit([this](auto& lane){lane.bind(0,left.getSelectedId()-2,owner.processor.recorderDevice());});};right.onChange=[this,edit]{if(right.getSelectedId()<1000)edit([this](auto& lane){lane.bind(1,right.getSelectedId()-2,owner.processor.recorderDevice());});};remove.onClick=[this]{if(!owner.processor.recorder.isRecording())owner.processor.recorderRouting.remove(index);};
+            left.onChange=[this,edit]{if(left.getSelectedId()<1000)edit([this](auto& lane){lane.bind(0,left.getSelectedId()-2,owner.processor.recorderDevice());});};right.onChange=[this,edit]{if(right.getSelectedId()<1000)edit([this](auto& lane){lane.bind(1,right.getSelectedId()-2,owner.processor.recorderDevice());});};remove.onClick=[this]{if(!owner.processor.recorder.pendingFinalization())owner.processor.recorderRouting.remove(index);};
         }
         void resized() override {armed.setBounds(0,4,24,27);name.setBounds(26,4,151,27);format.setBounds(183,4,73,27);left.setBounds(262,4,202,27);right.setBounds(470,4,202,27);remove.setBounds(678,4,26,27);}
         void sync(const RecorderLane& lane,const RecorderDevice& device)
@@ -43,17 +45,29 @@ private:
     };
     void enableAssigned()
     {
-        if(!devices||processor.recorder.isRecording())return;auto device=processor.recorderDevice();auto setup=devices->getAudioDeviceSetup();for(const auto& lane:processor.recorderRouting.snapshot().lanes)if(lane.armed)for(int side=0;side<(lane.stereo?2:1);++side){int input=lane.physical(side,device);if(input>=0)setup.inputChannels.setBit(input);}for(auto& input:processor.monitorInputs)if(input.load()>=0)setup.inputChannels.setBit(input.load());setup.useDefaultInputChannels=false;deviceError=devices->setAudioDeviceSetup(setup,true);refresh();
+        if(!devices||processor.recorder.pendingFinalization())return;
+        auto device=processor.recorderDevice();
+        auto setup=devices->getAudioDeviceSetup();
+        auto plan=processor.recorderRouting.snapshot();
+        for(const auto& lane:plan.lanes)if(lane.armed)for(int side=0;side<(lane.stereo?2:1);++side){int input=lane.physical(side,device);if(input>=0)setup.inputChannels.setBit(input);}
+        const auto [left,right]=device.namedMainInputs();
+        if(plan.recordMain&&left>=0&&right>=0)
+        {
+            setup.inputChannels.setBit(left);
+            setup.inputChannels.setBit(right);
+        }
+        for(auto& input:processor.monitorInputs)if(input.load()>=0)setup.inputChannels.setBit(input.load());
+        setup.useDefaultInputChannels=false;deviceError=devices->setAudioDeviceSetup(setup,true);refresh();
     }
     void refresh()
     {
         for(auto& row:laneRows)if(row->left.isPopupActive()||row->right.isPopupActive()||row->format.isPopupActive())return;for(auto& box:monitor)if(box.isPopupActive())return;
-        auto device=processor.recorderDevice();auto plan=processor.recorderRouting.snapshot();bool recording=processor.recorder.isRecording();deviceLabel.setText((device.name.isEmpty()?"No audio device":device.backend+" / "+device.name)+" — "+juce::String(device.inputs.size())+" inputs / "+juce::String(device.outputs.size())+" outputs",juce::dontSendNotification);
+        auto device=processor.recorderDevice();auto plan=processor.recorderRouting.snapshot();bool recording=processor.recorder.pendingFinalization();deviceLabel.setText((device.name.isEmpty()?"No audio device":device.backend+" / "+device.name)+" / "+juce::String(device.inputs.size())+" inputs / "+juce::String(device.outputs.size())+" outputs",juce::dontSendNotification);
         juce::String inputText="DEVICE INPUTS\n",outputText="DEVICE OUTPUTS (playback destinations)\n";for(int i=0;i<device.inputs.size();++i)inputText+=juce::String(i+1)+": "+device.inputs[i]+(device.enabledInputs[i]?" [on]":" [disabled]")+"\n";for(int i=0;i<device.outputs.size();++i)outputText+=juce::String(i+1)+": "+device.outputs[i]+(device.enabledOutputs[i]?" [on]":" [disabled]")+"\n";if(inputList.getText()!=inputText)inputList.setText(inputText,false);if(outputList.getText()!=outputText)outputList.setText(outputText,false);
         if(laneRows.size()!=plan.lanes.size()){laneRows.clear();for(size_t i=0;i<plan.lanes.size();++i){auto row=std::make_unique<LaneRow>(*this,(int)i);rows.addAndMakeVisible(*row);laneRows.push_back(std::move(row));}resized();}for(size_t i=0;i<laneRows.size();++i)laneRows[i]->sync(plan.lanes[i],device);rows.setEnabled(!recording&&processor.hostingEnabled);
         for(auto* button:{&add,&mono,&pairs,&clear,&enable})button->setEnabled(!recording&&processor.hostingEnabled&&(button!=&enable||devices!=nullptr));add.setEnabled(!recording&&processor.hostingEnabled&&plan.lanes.size()<64);mix.setToggleState(plan.recordMix,juce::dontSendNotification);mix.setEnabled(!recording);
         auto key=device.key()+device.inputs.joinIntoString("|")+device.enabledInputs.toString(16);for(int side=0;side<2;++side){auto& box=monitor[(size_t)side];int selected=processor.monitorInputs[(size_t)side].load();if(inventory!=key||box.getNumItems()==0||box.getSelectedId()!=selected+2){box.clear(juce::dontSendNotification);box.addItem("None",1);for(int i=0;i<juce::jmin(64,device.inputs.size());++i)box.addItem(juce::String(i+1)+": "+device.inputs[i]+(device.enabledInputs[i]?"":" [disabled]"),i+2);if(selected>=device.inputs.size())box.addItem("Saved input [unavailable]",selected+2);box.setSelectedId(selected+2,juce::dontSendNotification);}box.setEnabled(processor.hostingEnabled&&!recording);}inventory=key;
-        status.setText(deviceError.isNotEmpty()?deviceError:recording?"Recording — assignments frozen until STOP.":"Up to 64 named device lanes + Companion 1–4 + optional mix + two MIDI CC lanes.",juce::dontSendNotification);
+        status.setText(deviceError.isNotEmpty()?deviceError:recording?"Recording / assignments frozen until STOP.":"Up to 64 named device lanes + Companion 1-4 + optional mix + two MIDI CC lanes.",juce::dontSendNotification);
     }
     void timerCallback() override {refresh();}
     CompanionProcessor& processor;juce::AudioDeviceManager* devices;juce::String inventory,deviceError;

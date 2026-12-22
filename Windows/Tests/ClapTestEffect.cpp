@@ -10,12 +10,19 @@
 
 namespace
 {
+#if defined(DTX_TEST_LATENCY)
+constexpr int latency=DTX_TEST_LATENCY;
+#else
+constexpr int latency=0;
+#endif
 const char* features[] = {CLAP_PLUGIN_FEATURE_AUDIO_EFFECT, CLAP_PLUGIN_FEATURE_STEREO, nullptr};
 const clap_plugin_descriptor_t descriptor {CLAP_VERSION,"org.dtx.test.gain","DTX Test Gain","DTX Tests","","","","1.0.0","Test fixture",features};
 struct Gain
 {
     clap_plugin_t plugin {};
     std::atomic<double> gain {.5};
+    float delay[2][latency>0?latency:1]{};
+    unsigned cursor=0;
     HWND window=nullptr;
     uint32_t width=320,height=200;
     Gain()
@@ -24,7 +31,7 @@ struct Gain
         plugin.init=[](const clap_plugin_t*){return true;};
         plugin.destroy=[](const clap_plugin_t* p){delete static_cast<Gain*>(p->plugin_data);};
         plugin.activate=[](const clap_plugin_t*,double,uint32_t,uint32_t){return true;};
-        plugin.deactivate=[](const clap_plugin_t*){};plugin.start_processing=[](const clap_plugin_t*){return true;};plugin.stop_processing=[](const clap_plugin_t*){};plugin.reset=[](const clap_plugin_t*){};
+        plugin.deactivate=[](const clap_plugin_t*){};plugin.start_processing=[](const clap_plugin_t*){return true;};plugin.stop_processing=[](const clap_plugin_t*){};plugin.reset=[](const clap_plugin_t* p){auto& self=*static_cast<Gain*>(p->plugin_data);std::memset(self.delay,0,sizeof(self.delay));self.cursor=0;};
         plugin.process=[](const clap_plugin_t* p,const clap_process_t* block)->clap_process_status {
             auto& self=*static_cast<Gain*>(p->plugin_data);
             uint32_t event=0,total=block->in_events->size(block->in_events);
@@ -35,7 +42,18 @@ struct Gain
                     auto* h=block->in_events->get(block->in_events,event);if(h->time>frame)break;
                     if(h->type==CLAP_EVENT_PARAM_VALUE&&h->size>=sizeof(clap_event_param_value_t))self.gain.store(reinterpret_cast<const clap_event_param_value_t*>(h)->value);++event;
                 }
-                for(uint32_t c=0;c<2;++c)block->audio_outputs[0].data32[c][frame]=block->audio_inputs[0].data32[c][frame]*(float)self.gain.load();
+                for(uint32_t c=0;c<2;++c)
+                {
+                    float sample=block->audio_inputs[0].data32[c][frame];
+                    if constexpr(latency>0)
+                    {
+                        const float delayed=self.delay[c][self.cursor];
+                        self.delay[c][self.cursor]=sample;
+                        sample=delayed;
+                    }
+                    block->audio_outputs[0].data32[c][frame]=sample*(float)self.gain.load();
+                }
+                if constexpr(latency>0)self.cursor=(self.cursor+1)%(latency>0?latency:1);
             }
             return CLAP_PROCESS_CONTINUE;
         };
@@ -70,6 +88,8 @@ struct Gain
             static const clap_plugin_state_t state {
                 [](const clap_plugin_t* p,const clap_ostream_t* out){double v=static_cast<Gain*>(p->plugin_data)->gain.load();return out->write(out,&v,sizeof(v))==sizeof(v);},
                 [](const clap_plugin_t* p,const clap_istream_t* in){double v=0;if(in->read(in,&v,sizeof(v))!=sizeof(v)||!std::isfinite(v))return false;static_cast<Gain*>(p->plugin_data)->gain.store(v);return true;}};
+            static const clap_plugin_latency_t pluginLatency {[](const clap_plugin_t*)->uint32_t{return latency;}};
+            if(latency>0&&std::strcmp(id,CLAP_EXT_LATENCY)==0)return &pluginLatency;
             if(std::strcmp(id,CLAP_EXT_AUDIO_PORTS)==0)return &ports;
             if(std::strcmp(id,CLAP_EXT_PARAMS)==0)return &params;
             if(std::strcmp(id,CLAP_EXT_GUI)==0)return &gui;

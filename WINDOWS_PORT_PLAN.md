@@ -1,20 +1,25 @@
 # Windows implementation status and roadmap
 
-## Implemented in preview 0.9
+## Implemented in preview 0.17
 
+- Sixteen persistent internal-engine/curve parts with click and Program Change selection, immediate/grid/relative timing, named engine presets and twelve live recorder meters.
+
+- Persistent outer activity bezel: four post-track/pre-master audio meters, two signed curve outputs after Depth, transport beat pulse and short MIDI/modulation value flashes.
 - Native Windows x64 standalone, VST3 instrument and CLAP instrument.
 - Four independent sound tracks with assignable Synth/Metallic/FM engines,
   separate patches, voices, MIDI channels and insert chains.
-- Pixel interface with two rows of four track tiles and one page visible at a time.
+- Pixel interface with two rows of four track tiles and one page visible at a time; four modulation section buttons toggle their paired pages, with editable filter/amp ADSR graphics, a shared cutoff/resonance response plot and optional muted-yellow LFO previews.
+- Native sections toggle OSC/voice and FILT/slope pages; slope CC68 controls12/24/36/48 dB/oct cascades. Double-click resets real defaults, and right-click menus add/edit/remove either curve without overwriting a full matrix.
 - Tracks 5–6 independent modulation curve editors with vertices, curvature, free/tempo sync,
   loop/one-shot, eight free native/insert routes and signed amounts per curve.
 - Track 7 Digitakt I delay/reverb and eight hardware-track sends.
-- Up to eight stable vertex IDs with individual X/Y/bend CCs; two vertex LFOs
+- Up to eight stable vertex IDs with individual X/Y/bend CCs; four vertex LFOs
   per curve with constrained effective geometry and preserved base points.
+- Four-page LFO section with Free/Transport/MIDI Note triggering, amount below destination, and reverse curve playback from the current playhead. Top-right standalone transport toggles in both clock modes; footer counters use full-size lettering.
 - Simple-synth Mono Legato/glide and standard sustain; native retrigger smoothing
-  and a corrected high-cutoff filter stability bound.
+  and a trapezoidal filter core correcting the old band-pass top-end boost.
 - Track8 device-based mixer/recorder: detected input/output inventories, up to64 named mono/stereo device lanes including external inputs, four Companion stems, optional output mix and two CC lanes; stable physical channel bindings, background disk streaming and source manifest.
-- Quarter-beat cycle lengths and independent /16–x16 speed multipliers on one RATE page; configurable live curve CC outputs.
+- Quarter-beat cycle lengths and independent /16–x16 speed multipliers on CURVE2 / individual LFO pages, with FREE/BPM ranges in MULT; configurable live curve CC outputs.
 - Fixed CC addresses independent of the visible page, separate curve channels,
   displayed CC/channel labels and two assignment pages per curve.
 - Standalone clock-master/slave option, BPM/start/continue/stop controls and

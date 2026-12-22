@@ -18,6 +18,24 @@ int main(int argc,char** argv)
         auto selected=m.selectedPoint.load();m.setControl(1,4,1);require(m.selectedPoint.load()==selected&&m.controlName(1,4).isEmpty()&&companion::midi::modCC(1,4)==-1,"redundant setup vertex selector retired");
     }
     {
+        auto linkedProcessor=std::make_unique<CompanionProcessor>();
+        auto& linked=*linkedProcessor;
+        linked.hostingEnabled=true;
+        linked.prepareToPlay(48000,512);
+        linked.transport.source.store(TransportClock::companion);
+        require(linked.startRecording(root,true).wasOk()&&linked.recorder.isArmed(),"transport recording arms before play");
+        juce::AudioBuffer<float> linkAudio(2,512);
+        juce::MidiBuffer linkMidi;
+        linkAudio.clear();linked.processBlock(linkAudio,linkMidi);
+        require(linked.recorder.samples()==0,"armed recorder ignores stopped audio");
+        linked.transport.requestStart();
+        linkAudio.clear();linkMidi.clear();linked.processBlock(linkAudio,linkMidi);
+        require(linked.recorder.isRecording()&&linked.recorder.samples()==512,"transport start captures the first playing block");
+        linked.transport.requestStop();
+        linkAudio.clear();linkMidi.clear();linked.processBlock(linkAudio,linkMidi);
+        require(!linked.recorder.isRecording()&&linked.recorder.samples()==512,"transport stop excludes the stopped block");
+        linked.recorder.stop();
+        require(linked.recorder.folder().getChildFile("Recording.json").existsAsFile(),"transport take finalizes normally");
         CompanionProcessor p;p.hostingEnabled=true;require(p.startRecording(root).failed(),"unprepared audio device cannot start an empty take");p.prepareToPlay(48000,512);p.selectTrack(0);juce::AudioBuffer<float> audio(2,512);juce::MidiBuffer midi;
         midi.addEvent(juce::MidiMessage::controllerEvent(13,96,64),0);midi.addEvent(juce::MidiMessage::controllerEvent(14,98,127),0);p.processBlock(audio,midi);require(p.modulation.multiplier.load()==64.f/127&&p.modulation2.lfos[1].multiplier.load()==1,"multiplier CCs address either curve off-page");
         p.modulation.midiEnabled.store(true);p.modulation.midiChannel.store(11);p.modulation.midiCC.store(74);p.modulation.depth.store(0);int events=0;for(int i=0;i<6;++i){midi.clear();p.processBlock(audio,midi);for(auto e:midi)if(e.getMessage().isController()){++events;require(e.getMessage().getChannel()==11&&e.getMessage().getControllerNumber()==74&&e.getMessage().getControllerValue()==64,"curve bipolar center maps to outgoing CC64 on chosen address");}}require(events==1,"unchanged live CC values are coalesced at fifty Hz");
@@ -25,7 +43,7 @@ int main(int argc,char** argv)
         p.selectTrack(7);p.setPage(0);p.setControl(2,.3f);require(p.trackMix[2][3]->get()==.3f&&p.controlCC(2)==18,"mixer controls actual Companion track level");p.setControl(5,.4f);p.setPage(1);p.setControl(4,23.f/127);auto sent=p.hardware.takeMessages();require(sent.getNumEvents()==1&&(*sent.begin()).getMessage().getChannel()==5&&(*sent.begin()).getMessage().getControllerNumber()==95&&(*sent.begin()).getMessage().getControllerValue()==23,"Digitakt mixer emits documented CC95 on individual track channel");
         p.selectTrack(0);midi.clear();midi.addEvent(juce::MidiMessage::controllerEvent(16,24,77),0);p.processBlock(audio,midi);require(midi.getNumEvents()==1&&(*midi.begin()).getMessage().getControllerNumber()==95&&(*midi.begin()).getMessage().getControllerValue()==77,"mixer CC bank remains functional off-page");
         p.monitorInputs[0].store(6);auto state=p.state(false);CompanionProcessor restored;restored.hostingEnabled=true;require(restored.restore(state)&&restored.masterLevel->get()==.4f&&restored.monitorInputs[0].load()==6&&restored.hardware.levels[4].load()==23,"mixer levels and routing round trip without retransmission");require(restored.hardware.takeMessages().isEmpty(),"restore emits no hardware level edits");
-        auto editor=std::make_unique<PixelEditor>(p);editor->showPerformance();auto snapshot=[&](const juce::String& name){auto image=editor->createComponentSnapshot(editor->getLocalBounds());juce::FileOutputStream out(root.getChildFile(name));juce::PNGImageFormat().writeImageToStream(image,out);};p.selectTrack(4);p.setPage(6);snapshot("rates.png");p.setPage(7);snapshot("curve-midi.png");p.selectTrack(7);for(int page=0;page<3;++page){p.setPage(page);snapshot("mixer-"+juce::String(page)+".png");}
+        auto editor=std::make_unique<PixelEditor>(p);editor->showPerformance();auto snapshot=[&](const juce::String& name){auto image=editor->createComponentSnapshot(editor->getLocalBounds());juce::FileOutputStream out(root.getChildFile(name));juce::PNGImageFormat().writeImageToStream(image,out);};p.selectTrack(4);p.setPage(1);snapshot("rates.png");p.setPage(6);snapshot("curve-midi.png");p.selectTrack(7);for(int page=0;page<3;++page){p.setPage(page);snapshot("mixer-"+juce::String(page)+".png");}
         RecorderSettings settings(p);auto image=settings.createComponentSnapshot(settings.getLocalBounds());juce::FileOutputStream out(root.getChildFile("recorder-inputs.png"));juce::PNGImageFormat().writeImageToStream(image,out);
     }
     {
@@ -55,5 +73,68 @@ int main(int argc,char** argv)
         RecorderRouting routing;for(int i=0;i<70;++i)routing.add();require(routing.snapshot().lanes.size()==64,"recorder supports sixty-four configurable device lanes");RecorderRouting restored;require(restored.restore(routing.save())&&restored.snapshot().lanes.size()==64,"maximum-size lane plan round trips");
         auto editor=std::make_unique<PixelEditor>(p);p.selectTrack(7);p.setPage(2);editor->showPerformance();auto image=editor->createComponentSnapshot(editor->getLocalBounds());juce::FileOutputStream out(root.getChildFile("device-recorder.png"));juce::PNGImageFormat().writeImageToStream(image,out);RecorderSettings settings(p);auto panel=settings.createComponentSnapshot(settings.getLocalBounds());juce::FileOutputStream panelOut(root.getChildFile("device-lanes.png"));juce::PNGImageFormat().writeImageToStream(panel,panelOut);
     }
-    std::puts("PASS: odd rates, multipliers, mixer, MIDI outputs, generic 42-channel capture, 26 aligned stems, physical channel mapping, two tempo-aware CC lanes, missing inputs and overflow handling");return 0;
+    {
+        RecorderDevice device;
+        device.name="Digitakt";
+        device.connected=true;
+        device.inputs={"Unused","Digitakt Main Right","Track 1","Disabled","Main L"};
+        for(int channel:{1,2,4})device.enabledInputs.setBit(channel);
+        auto processor=std::make_unique<CompanionProcessor>();
+        auto& p=*processor;
+        p.hostingEnabled=true;
+        p.setRecorderDevice(device);
+        RecorderRouting::Plan plan;
+        RecorderLane track;
+        track.name="DT 1";
+        track.bind(0,2,device);
+        plan.lanes.push_back(track);
+        plan.recordMain=true;
+        p.recorderRouting.replace(plan);
+        RecorderRouting restored;
+        auto settings=p.recorderRouting.save();
+        require(restored.restore(settings)&&restored.snapshot().recordMain,"Main take switch is saved");
+        settings.getDynamicObject()->removeProperty("recordMain");
+        require(restored.restore(settings)&&!restored.snapshot().recordMain,"older projects retain their recording setup");
+
+        auto record=[&](bool rightEnabled,bool recordMain)
+        {
+            device.enabledInputs.setBit(1,rightEnabled);
+            p.setRecorderDevice(device);
+            p.setPlayConfigDetails(device.enabledInputs.countNumberOfSetBits(),2,48000,512);
+            p.prepareToPlay(48000,512);
+            plan.recordMain=recordMain;
+            p.recorderRouting.replace(plan);
+            require(p.startRecording(root).wasOk(),"Main recording setup can start alongside tracks");
+            juce::AudioBuffer<float> audio(p.getTotalNumInputChannels(),512);
+            for(int i=0;i<512;++i)
+            {
+                if(rightEnabled)audio.setSample(device.activeInput(1),i,-.2f);
+                audio.setSample(device.activeInput(2),i,.1f);
+                audio.setSample(device.activeInput(4),i,.35f);
+            }
+            juce::MidiBuffer midi;
+            p.processBlock(audio,midi);
+            p.recorder.stop();
+            return p.recorder.folder();
+        };
+        auto take=record(true,true);
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> main(formats.createReaderFor(take.getChildFile("DT-Main.wav")));
+        std::unique_ptr<juce::AudioFormatReader> stem(formats.createReaderFor(take.getChildFile("01-DT 1.wav")));
+        require(main&&stem&&main->numChannels==2&&main->bitsPerSample==24&&main->lengthInSamples==512
+                &&stem->numChannels==1&&stem->lengthInSamples==main->lengthInSamples,"Main and track WAVs share the same sample count");
+        juce::AudioBuffer<float> stereo(2,512);
+        require(main->read(&stereo,0,512,0,true,true)
+                &&std::abs(stereo.getSample(0,100)-.35f)<.000001f
+                &&std::abs(stereo.getSample(1,100)+.2f)<.000001f,"Main WAV preserves the direct input pair and stereo order");
+        take=record(false,true);
+        auto manifest=juce::JSON::parse(take.getChildFile("Recording.json"));
+        require(!take.getChildFile("DT-Main.wav").existsAsFile()&&take.getChildFile("01-DT 1.wav").existsAsFile()
+                &&(bool)manifest["complete"]&&manifest["lanes"][1]["name"].toString()=="DT Main L/R"
+                &&!(bool)manifest["lanes"][1]["available"],"missing Main input is reported while available tracks still record");
+        take=record(true,false);
+        require(!take.getChildFile("DT-Main.wav").existsAsFile(),"Main OFF preserves the original take contents");
+    }
+    std::puts("PASS: odd rates, multipliers, mixer, MIDI outputs, generic 42-channel capture, 26 aligned stems, physical channel mapping, separate DT Main stereo takes, two tempo-aware CC lanes, missing inputs and overflow handling");return 0;
 }

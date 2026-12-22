@@ -1,18 +1,19 @@
 #include "AudioDSP.h"
+#include "FilterDSP.h"
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <math.h>
 
 #define TAU 6.2831853071795864769
 #define VOICES 4
-#define PARAMS 40
+#define PARAMS (DTX_FM_INDEX_DECAY + 1)
 #define OSC_PARAMS 8
 #define METAL_OFFSET 24
 #define FM_OFFSET 32
 
 typedef struct {
     double phase1, phase2, phase3, phase4, feedback, sweepTime;
-    double lp, bp;
+    double filterState1[4], filterState2[4];
     float amp, filt, velocity, targetVelocity;
     double pitch, pitchStep;
     int glideRemaining;
@@ -23,12 +24,14 @@ typedef struct {
 
 typedef struct {
     _Atomic float p[PARAMS];
-    _Atomic int cc[8], channel, page, engine, mono, sustain;
+    _Atomic int cc[8], channel, page, engine, mono, sustain, filterStages;
     _Atomic float glide;
+    int filterSync, ampSync;
+    double envelopeBpm;
     _Atomic unsigned gate[128], latched[128], gen[128], counter;
     Voice voice[VOICES];
     double previousSum, correction, rampLeft, rampLength;
-    int switchPending, lastMono, monoHeld;
+    int switchPending, lastMono, monoHeld, lastFilterStages;
     unsigned consumed[128]; // Render-thread note generations; stolen notes stay stolen.
 } Synth;
 
@@ -48,6 +51,13 @@ static double shape(double phase, double increment, float morph) {
     if (pos<2.) return tri+(saw-tri)*(pos-1.);
     return saw+(square-saw)*(pos-2.);
 }
+void synth_set_envelope_clock(void *handle,int filter_sync,int amp_sync,double bpm)
+{
+    Synth* s=handle;
+    s->filterSync=filter_sync;
+    s->ampSync=amp_sync;
+    s->envelopeBpm=isfinite(bpm)&&bpm>0.?bpm:120.;
+}
 static double envelope(float *value, int *stage, int gate, double a, double d, double sustain, double r, double sr) {
     if (gate && (*stage==0 || *stage==4)) *stage=1;
     if (!gate && *stage!=0 && *stage!=4) *stage=4;
@@ -60,15 +70,16 @@ static double envelope(float *value, int *stage, int gate, double a, double d, d
 void *synth_create(void) {
     Synth *s=calloc(1,sizeof(Synth)); if(!s) return NULL;
     float init[PARAMS]={
-        .18f,.68f,.5f,.5f,.5f,.5f,0.f,.0f, // osc: shape1 shape2 tune2 mix fm fold detune sync
+        .18f,.68f,.5f,.5f,.5f,.5f,.5f,.0f, // osc: shape1 shape2 tune2 mix fm fold detune sync
         .62f,.18f,.0f,.5f,.05f,.3f,.0f,.4f, // filter: cutoff res morph envAmt A D S R
         .01f,.25f,.8f,.35f,.65f,.5f,.0f,.5f, // amp: A D S R level pan velocity drive
         .5f,0.f,0.f,.5f,.5f,.4f,.15f,.5f, // metallic: tune model fold sweep metal feedback color transient
-        .0f,.5f,.5f,.5f,.6f,.5f,.3f,.35f // FM: algo ratios/index feedback decay/color/ratio shift/brightness
+        .0f,.5f,.5f,.5f,.6f,.5f,.5f,.35f // FM: algorithm, ratios A/B, index, body decay, feedback, shift, brightness
     };
     for(int i=0;i<PARAMS;i++) atomic_init(&s->p[i],init[i]);
     for(int i=0;i<8;i++) atomic_init(&s->cc[i],20+i);
     atomic_init(&s->channel,9); atomic_init(&s->page,0); atomic_init(&s->engine,0); atomic_init(&s->counter,0); atomic_init(&s->mono,0); atomic_init(&s->sustain,0); atomic_init(&s->glide,0);
+    atomic_init(&s->filterStages,1);s->lastFilterStages=1;
     for(int n=0;n<128;n++){atomic_init(&s->gate[n],0);atomic_init(&s->latched[n],0);atomic_init(&s->gen[n],0);}
     return s;
 }
@@ -86,6 +97,7 @@ void synth_set_cc(void *h,int i,int cc){if(h&&i>=0&&i<8&&cc>=0&&cc<120)atomic_st
 void synth_set_channel(void *h,int ch){if(h&&ch>=1&&ch<=16)atomic_store(&((Synth*)h)->channel,ch);}
 void synth_set_engine(void *h,int engine){if(h&&engine>=0&&engine<3)atomic_store(&((Synth*)h)->engine,engine);}
 void synth_set_glide(void *h,int mono,float time){if(!h||!isfinite(time))return;atomic_store(&((Synth*)h)->mono,mono!=0);atomic_store(&((Synth*)h)->glide,clip(time));}
+void synth_set_filter_stages(void *h,int stages){if(h)atomic_store(&((Synth*)h)->filterStages,stages<1?1:stages>4?4:stages);}
 static unsigned held_velocity(Synth*s,int n){unsigned g=atomic_load(&s->gate[n]);return g?g:atomic_load(&s->latched[n]);}
 void synth_set_page(void *h,int page){if(h&&page>=0&&page<3)atomic_store(&((Synth*)h)->page,page);}
 int synth_handle_midi(void *h,uint8_t status,uint8_t d1,uint8_t d2){
@@ -113,6 +125,8 @@ void synth_render(void*h,float*l,float*r,uint32_t frames,double sr){
     if(!h||!l||!r||sr<=0)return;
     Synth*s=h;float p[PARAMS];for(int i=0;i<PARAMS;i++)p[i]=atomic_load(&s->p[i]);
     int engine=atomic_load(&s->engine),mono=engine==0&&atomic_load(&s->mono);
+    int stages=atomic_load(&s->filterStages);
+    if(stages!=s->lastFilterStages){for(int v=0;v<VOICES;++v){if(s->voice[v].active)s->switchPending=1;for(int k=1;k<4;++k)s->voice[v].filterState1[k]=s->voice[v].filterState2[k]=0.;}s->lastFilterStages=stages;}
     if(mono!=s->lastMono){for(int v=0;v<VOICES;v++){if(s->voice[v].active)s->switchPending=1;s->voice[v]=(Voice){0};}for(int n=0;n<128;n++)s->consumed[n]=0;s->monoHeld=0;s->lastMono=mono;}
     if(mono)
     {
@@ -148,12 +162,16 @@ void synth_render(void*h,float*l,float*r,uint32_t frames,double sr){
     double filterCutoff=35.*pow(2.,9.1*p[8]);
     double fEnvA=.002+2.*p[12]*p[12],fEnvD=.008+3.*p[13]*p[13],fEnvR=.008+3.*p[15]*p[15];
     double ampA=.002+2.*p[16]*p[16],ampD=.008+3.*p[17]*p[17],ampR=.008+4.*p[19]*p[19];
+    if(s->filterSync||s->ampSync)
+    {
+        const double secondsPerBeat=60./s->envelopeBpm;
+        if(s->filterSync){fEnvA=dtx_envelope_beats(p[12])*secondsPerBeat;fEnvD=dtx_envelope_beats(p[13])*secondsPerBeat;fEnvR=dtx_envelope_beats(p[15])*secondsPerBeat;}
+        if(s->ampSync){ampA=dtx_envelope_beats(p[16])*secondsPerBeat;ampD=dtx_envelope_beats(p[17])*secondsPerBeat;ampR=dtx_envelope_beats(p[19])*secondsPerBeat;}
+    }
     double oscRatio=pow(2.,round((p[2]-.5)*48.)/12.);
     double fineRatio=pow(2.,(p[6]-.5)*.12);
-    double damping=.08+(1.-p[9])*1.65;
-    // Jury stability bound for this explicit SVF: f*f + 2*f*damping < 4.
-    // The old fixed .95 cap is unstable at low resonance/high cutoff.
-    double stableF=fmin(.95,.98*(sqrt(damping*damping+4.)-damping));
+    DtxFilterCoefficients baseFilter=dtx_filter_coefficients(filterCutoff,p[9],sr);
+    double morph=dtx_filter_morph(p[10]);
     for(uint32_t frame=0;frame<frames;frame++){
         double sum=0.;
         for(int v=0;v<VOICES;v++){
@@ -211,6 +229,7 @@ void synth_render(void*h,float*l,float*r,uint32_t frames,double sr){
                 double ratioB=pow(2.,round((p[34]-.5)*8.));
                 double shift=pow(2.,(p[38]-.5)*3.);
                 double depth=p[35]*10.;
+                if(p[DTX_FM_INDEX_DECAY]>0.f)depth*=exp(-q->sweepTime/dtx_fm_index_decay_seconds(p[DTX_FM_INDEX_DECAY]));
                 double decay=exp(-q->sweepTime/(.025+3.*p[36]*p[36]));
                 double op4=sin(TAU*q->phase4+q->feedback*p[37]*3.);
                 double op3=sin(TAU*q->phase3+op4*depth*.7);
@@ -229,14 +248,9 @@ void synth_render(void*h,float*l,float*r,uint32_t frames,double sr){
                 q->sweepTime+=1./sr;
             }
             double cutoff=filterCutoff*pow(2.,(fenv-.5)*7.*(p[11]*2.-1.));
-            cutoff=fmax(25.,fmin(sr*.35,cutoff));
-            double f=fmin(stableF,2.*sin(3.141592653589793*cutoff/sr));
-            q->lp+=f*q->bp;
-            double hp=signal-q->lp-damping*q->bp;
-            q->bp+=f*hp;
-            if(!isfinite(q->lp)||!isfinite(q->bp)){q->lp=0.;q->bp=0.;}
-            double morph=p[10]*2.;
-            double filtered=morph<1.?q->lp+(q->bp-q->lp)*morph:q->bp+(hp-q->bp)*(morph-1.);
+            DtxFilterCoefficients filter=p[11]==.5f?baseFilter:dtx_filter_coefficients(cutoff,p[9],sr);
+            double filtered=dtx_filter_process(signal,&q->filterState1[0],&q->filterState2[0],&filter,morph);
+            if(stages>1){DtxFilterCoefficients extra=dtx_filter_extra_section(filter);double gain=dtx_filter_extra_morph_gain(morph);for(int k=1;k<stages;++k)filtered=dtx_filter_process(filtered,&q->filterState1[k],&q->filterState2[k],&extra,morph)*gain;}
             double vscale=(1.-p[22])+p[22]*q->velocity;
             sum+=filtered*amp*vscale;
         }

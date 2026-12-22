@@ -52,8 +52,22 @@ if (-not $DSPOnly) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../LICENSE') -Destination (Join-Path $destination 'LICENSE.txt') -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'MIDI_CC_REFERENCE.md') -Destination $destination -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'DSP_RETRIGGER_NOTES.md') -Destination $destination -Force
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'FILTER_RESPONSE_NOTES.md') -Destination $destination -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'RECORDING.md') -Destination $destination -Force
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'PARTS_AND_PRESETS.md') -Destination $destination -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../VERSION.txt') -Destination $destination -Force
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'COPPERWILD.md') -Destination $destination -Force
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Assets/Copperwild/ARTWORK.md') -Destination (Join-Path $destination 'COPPERWILD_ARTWORK.md') -Force
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../COPPERWILD_LORE.md') -Destination $destination -Force
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../COPPERWILD_NARRATIVE.md') -Destination $destination -Force
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../COPPERWILD_UI_PLAN.md') -Destination $destination -Force
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../COPPERWILD_IMPLEMENTATION_PLAN.md') -Destination $destination -Force
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../CHANGELOG.md') -Destination $destination -Force
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../FEATURE_REPORT.md') -Destination $destination -Force
+    foreach ($doc in @('README.md', 'COPPERWILD.md')) {
+        $docPath = Join-Path $destination $doc
+        (Get-Content -LiteralPath $docPath -Raw).Replace('](../COPPERWILD_LORE.md)', '](COPPERWILD_LORE.md)') | Set-Content -LiteralPath $docPath -Encoding utf8
+    }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../FUTURE_IDEAS.md') -Destination $destination -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'THIRD_PARTY.md') -Destination $destination -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Patches') -Destination $destination -Recurse -Force

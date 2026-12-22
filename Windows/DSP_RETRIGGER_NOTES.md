@@ -57,7 +57,7 @@ Very high cutoff/low-resonance patches can consequently sound different.
 
 ## Simple synth glide
 
-The Synth engine has a VOICE page: **MODE** selects Poly or Mono Legato, and
+The Synth engine has voice controls on OSC2 (click OSC again; formerly VOICE): **MODE** selects Poly or Mono Legato, and
 **GLIDE** sets 0–2 seconds. Defaults remain Poly and glide off. Mono Legato uses
 last-note priority and slides only between overlapping held notes; the first
 note after silence starts at its own pitch. The envelope, oscillator phases and

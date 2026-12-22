@@ -104,7 +104,7 @@ ClapProcessor::ClapProcessor(const HostedDescriptor& d)
                                      .withOutput("Output", juce::AudioChannelSet::stereo(), true)), descriptor(d)
 {
     module = Module::open(juce::File(d.path));
-    host = {CLAP_VERSION, this, "DTX Companion", "DTX Companion", "", "0.9.0", extension, restart,
+    host = {CLAP_VERSION, this, "DTX Companion", "DTX Companion", "", "0.17.0", extension, restart,
         [](const clap_host_t*) {}, callback};
     plugin = module->factory->create_plugin(module->factory, &host, d.id.toRawUTF8());
     if (plugin == nullptr) throw std::runtime_error("CLAP plugin could not be created");
@@ -355,16 +355,23 @@ public:
     }
     void parentHierarchyChanged() override { attach(); }
 private:
+    void updateScale()
+    {
+        const auto nextScale=getPeer()->getPlatformScaleFactor();
+        if(nextScale==scale)return;
+        // CLAP Win32 sizes are physical pixels; JUCE components use logical pixels.
+        scale=nextScale;
+        auto* gui=owner.nativeGui();
+        if(gui->set_scale)gui->set_scale(owner.nativePlugin(),scale);
+        uint32_t width=0,height=0;
+        if(gui->get_size(owner.nativePlugin(),&width,&height)&&width>=64&&height>=64&&width<=4096&&height<=4096)
+            setSize(juce::roundToInt(width/scale),juce::roundToInt(height/scale));
+    }
     void attach()
     {
         if (created && !attached && getPeer())
         {
-            // CLAP win32 sizes are physical pixels; JUCE component sizes are logical.
-            scale=getPeer()->getPlatformScaleFactor();
-            auto* gui=owner.nativeGui();gui->set_scale(owner.nativePlugin(),scale);
-            uint32_t width=0,height=0;
-            if(gui->get_size(owner.nativePlugin(),&width,&height)&&width>=64&&height>=64&&width<=4096&&height<=4096)
-                setSize(juce::roundToInt(width/scale),juce::roundToInt(height/scale));
+            updateScale();
             if (!container.getHWND())
             {
                 auto hwnd=CreateWindowExW(0,L"STATIC",L"",WS_CHILD|WS_CLIPCHILDREN|WS_CLIPSIBLINGS,
@@ -380,6 +387,7 @@ private:
     void timerCallback() override
     {
         attach();
+        if(attached&&getPeer())updateScale();
         int w = owner.requestedWidth.exchange(0), h = owner.requestedHeight.exchange(0);
         if (w > 0 && h > 0)
         {
@@ -392,7 +400,7 @@ private:
     juce::HWNDComponent container;
     std::unique_ptr<juce::GenericAudioProcessorEditor> fallback;
     bool created = false, attached = false;
-    double scale=1.0;
+    double scale=0.0;
 };
 }
 bool ClapProcessor::hasEditor() const { return gui && gui->is_api_supported(plugin, CLAP_WINDOW_API_WIN32, false); }

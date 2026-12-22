@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Companion OSC page draft</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#080806;color:#ecd01b;font:15px/1.5 Consolas,monospace}
+main{width:min(1048px,100%);margin:auto;padding:20px}
+h1{font-size:1.15rem;margin:0 0 6px}
+p{margin:0 0 12px;color:#cbb333}
+.screen{position:relative;background:#000}
+canvas{display:block;width:100%;height:auto;image-rendering:pixelated}
+.hit{position:absolute;background:transparent;border:0;color:transparent;overflow:hidden;padding:0;cursor:pointer}
+.hit:focus-visible{outline:2px solid #f6e477;outline-offset:-3px}
+.controls{margin-top:14px;min-height:44px}
+.demo{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.demo button{background:#000;color:#ecd01b;border:1px solid #837513;font:inherit;padding:5px 9px;cursor:pointer}
+.demo button[aria-pressed=true]{background:#ecd01b;color:#000}
+.demo input{accent-color:#ecd01b}
+[hidden]{display:none}
+</style>
+</head>
+<body><main>
+<h1>Engine page draft</h1>
+<p>Select an engine slot to compare the proposed OSC layouts.</p>
+<div class="screen" id="screen">
+<canvas id="panel" width="504" height="360" aria-hidden="true"></canvas>
+</div>
+<div class="controls">
+<div id="waveControls" class="demo">
+<button id="shapeA" aria-pressed="true">Shape 1</button>
+<button id="shapeB" aria-pressed="false">Shape 2</button>
+<label>Waveform <input id="wave" type="range" min="0" max="300" step="1"></label>
+<output id="waveValue" for="wave"></output>
+</div>
+<p id="metalNote" hidden>Transient affects Model 4. Click MODEL to cycle through the four models.</p>
+<p id="fmNote" hidden>Click ALGO to cycle the four routings. BODY DECAY is the current level decay control. INDEX DECAY is a future option.</p>
+</div>
+</main>
+<script>
+const font={"A":[14,17,17,17,31,17,17],"B":[30,17,17,30,17,17,30],"C":[14,17,16,16,16,17,14],"D":[30,17,17,17,17,17,30],"E":[31,16,16,30,16,16,31],"F":[31,16,16,30,16,16,16],"G":[14,17,16,23,17,17,14],"H":[17,17,17,31,17,17,17],"I":[14,4,4,4,4,4,14],"J":[7,2,2,2,18,18,12],"K":[17,18,20,24,20,18,17],"L":[16,16,16,16,16,16,31],"M":[17,27,21,21,17,17,17],"N":[17,25,21,19,17,17,17],"O":[14,17,17,17,17,17,14],"P":[30,17,17,30,16,16,16],"Q":[14,17,17,17,21,18,13],"R":[30,17,17,30,20,18,17],"S":[15,16,16,14,1,1,30],"T":[31,4,4,4,4,4,4],"U":[17,17,17,17,17,17,14],"V":[17,17,17,17,10,10,4],"W":[17,17,17,21,21,21,10],"X":[17,17,10,4,10,17,17],"Y":[17,17,10,4,4,4,4],"Z":[31,1,2,4,8,16,31],"0":[14,17,19,21,25,17,14],"1":[4,12,20,4,4,4,31],"2":[14,17,1,2,4,8,31],"3":[30,1,1,14,1,1,30],"4":[2,6,10,18,31,2,2],"5":[31,16,16,30,1,1,30],"6":[14,16,16,30,17,17,14],"7":[31,1,1,2,4,8,8],"8":[14,17,17,14,17,17,14],"9":[14,17,17,15,1,1,14],",":[0,0,0,0,0,4,8],";":[0,4,4,0,4,4,8],":":[0,4,4,0,4,4,0],".":[0,0,0,0,0,6,6],"-":[0,0,0,31,0,0,0],"/":[1,2,2,4,8,8,16],"+":[0,4,4,31,4,4,0],">":[16,8,4,2,4,8,16],"<":[1,2,4,8,4,2,1],"?":[14,17,1,2,4,0,4],"*":[0,21,14,31,14,21,0],"%":[17,2,4,4,8,16,17],"(":[2,4,8,8,8,4,2],")":[8,4,2,2,2,4,8],"_":[0,0,0,0,0,0,31],"&":[12,18,20,8,21,18,13],"#":[10,10,31,10,31,10,10],"=":[0,31,0,0,31,0,0]},icons={"mod1":[0,0,24,60,60,88,128,1792,3840,3840,1536,0,0],"mod2":[0,0,1536,3840,3840,1664,64,44,30,30,12,0,0],"synth":[0,0,0,496,272,272,272,272,3870,0,0,0,0],"metal":[0,8,272,256,254,3332,522,1044,4072,16,4064,0,0],"fm":[0,0,0,64,1096,2644,2674,4531,416,160,128,0,0],"mix":[0,584,584,1864,1864,604,604,744,744,584,584,0,0],"host":[0,64,224,4094,2050,2050,6146,6146,3078,2482,4094,0,0],"dtFx":[0,512,512,1792,1824,1824,4016,52,116,6,6,0,0]};
+const panel=document.querySelector('#panel'),g=panel.getContext('2d');
+const yellow='#ecd01b',dim='#837513',black='#000',muted='#cbb333';
+const slots=['SYNTH','METAL','FM','SYNTH'], iconKeys=['synth','metal','fm','synth'];
+const waveNames=['SIN','TRI','SAW','SQR'];
+const algorithms=['STACK','1 + 3','1 + 2','ALL 4'];
+const carriers=[[1],[1,3],[1,2],[1,2,3,4]];
+let slot=0,model=0,algo=0,shape=0,shapes=[.35,2.4];
+function rect(x,y,w,h,ink){g.fillStyle=ink;g.fillRect(x,y,w,h)}
+function box(x,y,w,h,ink){rect(x,y,w,1,ink);rect(x,y+h-1,w,1,ink);rect(x,y,1,h,ink);rect(x+w-1,y,1,h,ink)}
+function text(str,x,y,scale=1,ink=yellow){
+  [...str].forEach((ch,i)=>(font[ch]||[]).forEach((bits,row)=>{
+    for(let col=0;col<5;col++)if(bits&(16>>col))rect(x+(i*6+col)*scale,y+row*scale,scale,scale,ink);
+  }));
+}
+function centered(str,x,y,scale=1,ink=yellow){text(str,x-Math.floor((str.length*6-1)*scale/2),y,scale,ink)}
+function icon(name,x,y,ink){
+  icons[name].forEach((bits,row)=>{
+    for(let col=0;col<13;col++)if(bits&(4096>>col))rect(x+col,y+row,1,1,ink);
+  });
+}
+function line(x,y,x2,y2,ink=yellow){
+  const dx=Math.abs(x2-x),dy=-Math.abs(y2-y),sx=Math.sign(x2-x),sy=Math.sign(y2-y);
+  let error=dx+dy;
+  while(true){rect(x,y,1,1,ink);if(x===x2&&y===y2)break;const pair=2*error;
+    if(pair>=dy){error+=dy;x+=sx}if(pair<=dx){error+=dx;y+=sy}
+  }
+}
+function shortcut(x,y,w,label,kind,selected){
+  if(selected)rect(x,y,w,23,yellow);else box(x,y,w,23,dim);
+  const ink=selected?black:yellow;
+  const start=x+Math.floor((w-(label.length*12-2+17))/2);
+  icon(kind,start,y+5,ink);
+  text(label,start+17,y+5,2,ink);
+}
+function dial(x,y,value,enabled){
+  const ink=enabled?yellow:dim;
+  for(let i=0;i<=100;i++){
+    const a=(i/100-.5)*Math.PI*1.5;
+    rect(x+Math.round(20*Math.sin(a)),y-Math.round(20*Math.cos(a)),2,2,i/100<=value?ink:dim);
+  }
+  const a=(value-.5)*Math.PI*1.5;
+  line(x,y,x+Math.round(15*Math.sin(a)),y-Math.round(15*Math.cos(a)),ink);
+  rect(x-1,y-1,3,3,ink);
+}
+function waveValue(v){
+  const a=Math.floor(v),t=v-a;
+  return a===3||!t?waveNames[a]:waveNames[a]+'>'+waveNames[a+1]+' '+Math.round(t*100)+'%';
+}
+function waveform(x,y,v){
+  const waveFns=[p=>Math.sin(p*Math.PI*2),p=>1-4*Math.abs(p-.5),p=>2*p-1,p=>p<.5?1:-1];
+  const a=Math.floor(v),t=v-a;
+  line(x-25,y,x+25,y,dim);
+  let prev;
+  for(let i=0;i<=48;i++){
+    const phase=i/48;
+    const value=waveFns[a](phase)*(1-t)+(waveFns[a+1]||waveFns[a])(phase)*t;
+    const py=y-Math.round(14*value);
+    if(i)line(x-25+i,prev,x-24+i,py);
+    prev=py;
+  }
+}
+function routing(x,y){
+  const output=carriers[algo];
+  for(let i=0;i<4;i++){
+    const px=x-26+i*15;
+    box(px,y-14,10,11,yellow);centered(String(4-i),px+5,y-12);
+    if(i<3){line(px+10,y-9,px+14,y-9);rect(px+13,y-10,1,3,yellow)}
+    if(output.includes(4-i))line(px+5,y-3,px+5,y+9,yellow);
+  }
+  const first=x-21+(4-Math.max(...output))*15;
+  line(first,y+9,x+24,y+9);line(x+24,y+9,x+24,y+15);rect(x+23,y+15,3,2,yellow);
+}
+function readout(label,value,amount,cc,kind='',enabled=true){return {label,value,amount,cc,kind,enabled}}
+function controls(){
+  if(slot===1)return [
+    readout('MODEL','MODEL '+(model+1),model/3,25),readout('TUNE','0 ST',.5,24),
+    readout('SWEEP','+0.80 OCT',.61,27),readout('TRANSIENT',model===3?'18 MS':'--',.46,31,'',model===3),
+    readout('METAL','55%',.55,28),readout('COLOR','38%',.38,30),
+    readout('FOLD','1.8 X',.22,26),readout('FEEDBACK','42%',.42,29)
+  ];
+  if(slot===2)return [
+    readout('ALGO',algorithms[algo],0,40,'algo'),readout('RATIO A','2 X',.62,41),
+    readout('RATIO B','0.5 X',.37,42),readout('SHIFT','1.25 X',.61,46),
+    readout('FM INDEX','4.2 RAD',.42,43),readout('FEEDBACK','1.0 RAD',.33,45),
+    readout('BODY DECAY','410 MS',.35,44),readout('BRIGHT','2.3 X',.43,47)
+  ];
+  return [
+    readout('SHAPE 1',waveValue(shapes[0]),0,16,'wave0'),readout('SHAPE 2',waveValue(shapes[1]),0,17,'wave1'),
+    readout('TUNE 2','0 ST',.5,18),readout('DETUNE','-8 CT',.44,22),
+    readout('OSC MIX','50%',.5,19),readout('XMOD','24%',.24,20),
+    readout('FOLD','1.4 X',.16,21),readout('SYNC','OFF',0,23)
+  ];
+}
+function render(){
+  rect(0,0,504,360,black);box(0,0,504,360,dim);
+  for(let i=0;i<4;i++)shortcut(19+i*117,4,113,(i+1)+' '+slots[i],iconKeys[i],slot===i);
+  box(17,35,470,290,yellow);rect(19,38,151,28,yellow);
+  text((slot+1)+':'+slots[slot],27,45,2,black);
+  box(170,38,315,28,dim);centered('OSC',214,45,2);
+  box(281,42,110,20,dim);centered('01 DUST',336,48,1);
+  text('<',267,48);text('>',398,48);text('1/1',450,48);
+  controls().forEach((c,i)=>{
+    const x=77+117*(i%4),y=105+111*Math.floor(i/4);
+    if(c.kind.startsWith('wave'))waveform(x,y,shapes[Number(c.kind.slice(-1))]);
+    else if(c.kind==='algo')routing(x,y);
+    else dial(x,y,c.amount,c.enabled);
+    centered(c.label,x,y+34,c.label.length>9?1:2,c.enabled?yellow:dim);
+    centered(c.value,x,y+53,c.value.length>9?1:2,c.enabled?yellow:dim);
+    centered(String.fromCharCode(65+i)+' CC'+c.cc+' CH'+(slot+1),x,y+73,1,dim);
+  });
+  ['OSC','FILT','AMP','FX'].forEach((label,i)=>{
+    const x=19+i*117;
+    if(i===0)rect(x,301,113,22,yellow);else box(x,301,113,22,yellow);
+    centered(label,x+56,305,2,i===0?black:yellow);
+  });
+  [['MOD 1','mod1'],['MOD 2','mod2'],['DT FX','dtFx'],['MIX','mix']].forEach(([label,key],i)=>shortcut(19+i*117,334,113,label,key,false));
+  document.querySelector('#waveControls').hidden=slot===1||slot===2;
+  document.querySelector('#metalNote').hidden=slot!==1;
+  document.querySelector('#fmNote').hidden=slot!==2;
+  document.querySelector('#wave').value=Math.round(shapes[shape]*100);
+  document.querySelector('#waveValue').textContent=waveValue(shapes[shape]);
+  document.querySelector('#shapeA').setAttribute('aria-pressed',shape===0);
+  document.querySelector('#shapeB').setAttribute('aria-pressed',shape===1);
+}
+function hit(x,y,w,h,label,fn){
+  const button=document.createElement('button');button.className='hit';button.textContent=label;
+  Object.assign(button.style,{left:x/504*100+'%',top:y/360*100+'%',width:w/504*100+'%',height:h/360*100+'%'});
+  button.addEventListener('click',()=>{fn();render()});
+  document.querySelector('#screen').append(button);return button;
+}
+const slotButtons=slots.map((label,i)=>hit(19+i*117,4,113,23,'Slot '+(i+1)+' '+label,()=>{slot=i;updateButtons()}));
+const first=hit(19,81,114,106,'Shape 1',()=>{if(slot===2)algo=(algo+1)%4;else if(slot===1)model=(model+1)%4;else shape=0});
+const second=hit(136,81,114,106,'Shape 2',()=>{shape=1});
+function updateButtons(){
+  slotButtons.forEach((button,i)=>button.setAttribute('aria-pressed',slot===i));
+  second.hidden=slot===1||slot===2;
+  first.textContent=slot===2?'Cycle FM algorithm':slot===1?'Cycle Metal model':'Select Shape 1';
+  second.textContent='Select Shape 2';
+}
+document.querySelector('#wave').addEventListener('input',event=>{shapes[shape]=Number(event.target.value)/100;render()});
+document.querySelector('#shapeA').addEventListener('click',()=>{shape=0;render()});
+document.querySelector('#shapeB').addEventListener('click',()=>{shape=1;render()});
+updateButtons();render();
+</script>
+</body>
+</html>

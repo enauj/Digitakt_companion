@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Companion shortcut icons</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#000;color:#ecd01b;font:16px/1.5 Consolas,monospace}
+main{width:min(960px,100%);margin:auto;padding:32px 20px}
+h1,h2{font-size:1rem;margin:0 0 12px}
+h1{font-size:1.35rem}
+section{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:8px;margin:22px 0}
+figure{margin:0;padding:16px;border:1px solid #837513}
+.art{height:110px;display:grid;place-items:center}
+canvas{image-rendering:pixelated}
+p{margin:0;color:#cbb333}
+nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:6px}
+.sample{height:45px;border:1px solid #837513;display:flex;align-items:center;justify-content:center;gap:8px;white-space:nowrap}
+.sample.active{background:#ecd01b;color:#000}
+</style>
+<main>
+<h1>Companion shortcut icons</h1>
+<section aria-label="Icon studies"></section>
+<h2>At shortcut size</h2>
+<nav aria-label="Shortcut preview"></nav>
+</main>
+<script>
+const icons=[
+  [
+    "MOD 1",
+    "Stepped curve with two vertices",
+    [
+      ".............",
+      ".............",
+      "........##...",
+      ".......####..",
+      ".......####..",
+      "......#.##...",
+      ".....#.......",
+      "..###........",
+      ".####........",
+      ".####........",
+      "..##.........",
+      ".............",
+      "............."
+    ]
+  ],
+  [
+    "MOD 2",
+    "The same curve running downward",
+    [
+      ".............",
+      ".............",
+      "..##.........",
+      ".####........",
+      ".####........",
+      "..##.#.......",
+      "......#......",
+      ".......#.##..",
+      "........####.",
+      "........####.",
+      ".........##..",
+      ".............",
+      "............."
+    ]
+  ],
+  [
+    "SYNTH",
+    "Pulse waveform",
+    [
+      ".............",
+      ".............",
+      ".............",
+      "....#####....",
+      "....#...#....",
+      "....#...#....",
+      "....#...#....",
+      "....#...#....",
+      ".####...####.",
+      ".............",
+      ".............",
+      ".............",
+      "............."
+    ]
+  ],
+  [
+    "METAL",
+    "Stacked plates with a strike accent",
+    [
+      ".............",
+      ".........#...",
+      "....#...#....",
+      "....#........",
+      ".....#######.",
+      ".##.#.....#..",
+      "...#.....#.#.",
+      "..#.....#.#..",
+      ".#######.#...",
+      "........#....",
+      ".#######.....",
+      ".............",
+      "............."
+    ]
+  ],
+  [
+    "FM",
+    "A waveform with a tight centre and wide ends",
+    [
+      ".............",
+      ".............",
+      ".............",
+      "......#......",
+      "..#...#..#...",
+      ".#.#..#.#.#..",
+      ".#.#..###..#.",
+      "#...##.##..##",
+      "....##.#.....",
+      ".....#.#.....",
+      ".....#.......",
+      ".............",
+      "............."
+    ]
+  ],
+  [
+    "MIX",
+    "Three faders",
+    [
+      ".............",
+      "...#..#..#...",
+      "...#..#..#...",
+      "..###.#..#...",
+      "..###.#..#...",
+      "...#..#.###..",
+      "...#..#.###..",
+      "...#.###.#...",
+      "...#.###.#...",
+      "...#..#..#...",
+      "...#..#..#...",
+      ".............",
+      "............."
+    ]
+  ]
+];
+function draw(rows,size,ink) {
+  const canvas=document.createElement('canvas');
+  canvas.width=canvas.height=13;
+  canvas.style.width=canvas.style.height=size+'px';
+  canvas.setAttribute('aria-hidden','true');
+  const g=canvas.getContext('2d');
+  g.fillStyle=ink;
+  rows.forEach((row,y)=>[...row].forEach((pixel,x)=>{if(pixel==='#')g.fillRect(x,y,1,1)}));
+  return canvas;
+}
+for(const [index,[name,description,rows]] of icons.entries()){
+  const figure=document.createElement('figure');
+  const art=document.createElement('div');art.className='art';art.append(draw(rows,91,'#ecd01b'));
+  const caption=document.createElement('figcaption');
+  const heading=document.createElement('h2');heading.textContent=name;
+  const detail=document.createElement('p');detail.textContent=description;
+  caption.append(heading,detail);figure.append(art,caption);document.querySelector('section').append(figure);
+  const sample=document.createElement('span');
+  sample.className=index===2?'sample active':'sample';
+  sample.append(draw(rows,26,index===2?'#000':'#ecd01b'),name);
+  document.querySelector('nav').append(sample);
+}
+</script>
+</html>

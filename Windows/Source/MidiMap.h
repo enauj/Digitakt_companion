@@ -24,6 +24,9 @@ inline int soundCC(int engine,int page,int knob)
 }
 inline int modCC(int page,int knob)
 {
+    if(page==8)return knob>=0&&knob<8?2+knob:-1;
+    if(page==9){static const int cc[]={10,11,12,13,14,15,17,18};return knob>=0&&knob<8?cc[knob]:-1;}
+    if(page==10){static const int cc[]={38,100,101};return knob>=0&&knob<3?cc[knob]:-1;}
     return page==0?(knob==0?16:-1):page==1?(knob<4?24+knob:-1):page==2?40+knob:page==3?48+knob:page==4?102+knob:page==5?110+knob:page==6?(knob==1?96:knob==3?97:knob==5?98:-1):page==7?(knob<5?33+knob:-1):-1;
 }
 inline int vertexCC(int vertex,int dimension) {return (dimension==0?56:dimension==1?72:88)+vertex;}

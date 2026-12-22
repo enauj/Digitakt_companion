@@ -1,5 +1,6 @@
 #pragma once
 #include "RecorderRouting.h"
+#include "AdventureService.h"
 #include <array>
 #include <atomic>
 
@@ -10,10 +11,18 @@ public:
     static constexpr int capacity=262144;
     SessionRecorder();
     ~SessionRecorder() override;
-    juce::Result start(const juce::File& parent,double rate,const RecorderRouting::Plan&,const RecorderDevice&);
+    juce::Result start(const juce::File& parent,double rate,const RecorderRouting::Plan&,const RecorderDevice&,bool followTransport=false);
     void stop();
-    void capture(const juce::AudioBuffer<float>& device,int inputCount,const std::array<juce::AudioBuffer<float>,4>& companion,const juce::AudioBuffer<float>& mix,int frames,const std::array<juce::MidiBuffer,2>& curves,double bpm);
-    bool isRecording() const {return active.load();}
+    void capture(const juce::AudioBuffer<float>& device,int inputCount,const std::array<juce::AudioBuffer<float>,4>& companion,const juce::AudioBuffer<float>& mix,int frames,const std::array<juce::MidiBuffer,2>& curves,double bpm,const copperwild::Activity* adventure=nullptr);
+    // Configure only while stopped, before the audio device starts.
+    void setAdventureService(std::shared_ptr<copperwild::Service> service){jassert(state.load()==idle);adventures=std::move(service);}
+    std::shared_ptr<copperwild::Service> adventureService() const {return adventures;}
+    bool tracksAdventure() const {return adventureCapture.load(std::memory_order_relaxed);}
+    uint64_t serial() const {return takeSerial.load(std::memory_order_relaxed);}
+    bool isRecording() const {const auto s=state.load();return s==manual||s==transportRecording;}
+    bool isFollowingTransport() const {return state.load()==transportRecording;}
+    bool isArmed() const {return state.load()==armed;}
+    void followTransport(bool playing);
     bool hasError() const {return failed.load();}
     int64_t samples() const {return captured.load();}
     juce::File folder() const {const juce::ScopedLock lock(control);return take;}
@@ -36,9 +45,18 @@ private:
     RecorderDevice recordedDevice;
     std::atomic<double> captureRate {48000};
     std::array<juce::MidiMessageSequence,3> sequences;
-    std::atomic<bool> active {false},failed {false},pending {false};
+    enum State {idle,armed,manual,transportRecording};
+    std::atomic<State> state {idle};
+    std::atomic<bool> failed {false},pending {false};
     std::atomic<int64_t> captured {0};
     double sampleRate=48000,ticks=0,lastTempo=0;
     juce::File take;
+    std::shared_ptr<copperwild::Service> adventures;
+    copperwild::Telemetry adventureTelemetry;
+    juce::String takeId,recordedAt;
+    juce::var adventureContext;
+    std::atomic<bool> adventureCapture {false};
+    std::atomic<uint64_t> takeSerial {0};
+    bool adventureThisTake=false, transportTake=false;
     bool pushMidi(const MidiEvent&);
 };

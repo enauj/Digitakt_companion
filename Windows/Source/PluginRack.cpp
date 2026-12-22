@@ -1,5 +1,22 @@
 #include "PluginRack.h"
 
+namespace
+{
+juce::String stableParameterId(juce::AudioProcessorParameter* param,int index)
+{
+    if(auto* hosted=dynamic_cast<juce::HostedAudioProcessorParameter*>(param))return hosted->getParameterID();
+    if(auto* identified=dynamic_cast<juce::AudioProcessorParameterWithID*>(param))return identified->paramID;
+    return juce::String(index);
+}
+juce::File fxDefaultFile(const HostedDescriptor& descriptor)
+{
+    auto folder=juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("DigitaktCompanion");
+    auto overridePath=juce::SystemStats::getEnvironmentVariable("DTX_FX_DEFAULTS",{});
+    if(overridePath.isNotEmpty())folder=juce::File(overridePath);
+    auto identity=descriptor.format+"|"+(descriptor.id.isEmpty()?descriptor.path:descriptor.id);
+    return folder.getChildFile("FX Defaults").getChildFile(juce::String::toHexString(identity.hashCode64())+".json");
+}
+}
 PluginRack::PluginRack() { formats.addFormat(std::make_unique<juce::VST3PluginFormat>()); }
 PluginRack::~PluginRack() { release(); }
 std::vector<HostedDescriptor> PluginRack::discover(const juce::File& file)
@@ -29,7 +46,7 @@ void PluginRack::Slot::prepare(double rate, int frames)
 }
 juce::String PluginRack::load(int slot, const HostedDescriptor& description, const juce::MemoryBlock* saved)
 {
-    if (!juce::isPositiveAndBelow(slot, 3)) return "Invalid slot";
+    if (!juce::isPositiveAndBelow(slot, inserts::slots)) return "Invalid slot";
     try
     {
         std::shared_ptr<juce::AudioProcessor> plugin;
@@ -53,9 +70,25 @@ juce::String PluginRack::load(int slot, const HostedDescriptor& description, con
         if (slot == 0 && !description.instrument && plugin->getTotalNumInputChannels() > 0) return "Choose an instrument for the source slot";
         if (saved && saved->getSize() > 0) plugin->setStateInformation(saved->getData(), (int)saved->getSize());
         Slot next; next.plugin = std::move(plugin); next.descriptor = description; next.prepare(sampleRate, blockSize);
+        if(slot>0&&!saved)
+        {
+            auto ids=juce::JSON::parse(fxDefaultFile(description));
+            if(ids.isArray()&&ids.size()==4)for(int k=0;k<4;++k)
+            {
+                next.knobs[k]=-1;
+                next.knobIds[k]=ids[k].toString();
+                if(next.knobIds[k].isEmpty())continue;
+                auto& params=next.plugin->getParameters();
+                for(int i=0;i<params.size();++i)
+                {
+                    if(stableParameterId(params[i],i)==next.knobIds[k]){next.knobs[k]=i;break;}
+                }
+            }
+        }
         const juce::ScopedLock lock(mutex);
         if (slots[(size_t)slot].plugin) slots[(size_t)slot].plugin->releaseResources();
         slots[(size_t)slot] = std::move(next);
+        loadedSlots.fetch_or(1u << slot);
         return {};
     }
     catch (const std::exception& e) { return juce::String(e.what()); }
@@ -63,8 +96,9 @@ juce::String PluginRack::load(int slot, const HostedDescriptor& description, con
 void PluginRack::remove(int slot)
 {
     const juce::ScopedLock lock(mutex);
-    if (!juce::isPositiveAndBelow(slot, 3)) return;
+    if (!juce::isPositiveAndBelow(slot, inserts::slots)) return;
     auto& s = slots[(size_t)slot]; if (s.plugin) s.plugin->releaseResources(); s = Slot();
+    loadedSlots.fetch_and(~(1u << slot));
 }
 void PluginRack::prepare(double rate, int frames)
 {
@@ -82,20 +116,39 @@ void PluginRack::panic()
     const juce::CriticalSection::ScopedTryLockType lock(mutex);
     if (lock.isLocked()) for (auto& s : slots) if (s.plugin) s.plugin->reset();
 }
-void PluginRack::process(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi, bool hostedSource, const std::array<float, 8>& mix, juce::AudioPlayHead* playHead, const std::array<float,8>& fxOffsets)
+void PluginRack::process(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi, bool hostedSource, const Mix& mix, juce::AudioPlayHead* playHead, const Offsets& fxOffsets,ModulationActivity* activity,const SourceOffsets* source,bool muteSource,int* processedLatency)
 {
     const juce::CriticalSection::ScopedTryLockType lock(mutex);
-    if (!lock.isLocked()) { buffer.clear(); return; }
+    if(processedLatency)*processedLatency=0;
+    if (!lock.isLocked()) { if(!processedLatency)buffer.clear(); return; }
     if (hostedSource)
     {
         buffer.clear();
-        if (auto& p = slots[0].plugin) { p->setPlayHead(playHead); p->processBlock(buffer, midi); if(p->getTotalNumOutputChannels()==1)buffer.copyFrom(1,0,buffer,0,0,buffer.getNumSamples()); }
+        if (auto& p = slots[0].plugin)
+        {
+            std::array<juce::AudioProcessorParameter*,8> changed {};
+            std::array<float,8> base {};
+            if(source)for(int k=0;k<source->count;++k)
+            {
+                const int index=source->indices[k];
+                if(!juce::isPositiveAndBelow(index,p->getParameters().size())||source->amounts[k]==0)continue;
+                auto* param=p->getParameters()[index];
+                if(!param->isAutomatable())continue;
+                changed[k]=param;base[k]=param->getValue();
+                param->setValue(juce::jlimit(0.f,1.f,base[k]+source->amounts[k]));
+            }
+            p->setPlayHead(playHead);p->processBlock(buffer,midi);
+            for(int k=0;k<8;++k)if(changed[k])changed[k]->setValue(base[k]);
+            if(p->getTotalNumOutputChannels()==1)buffer.copyFrom(1,0,buffer,0,0,buffer.getNumSamples());
+        }
     }
+    if(hostedSource&&muteSource)buffer.clear();
     buffer.applyGain(mix[0] * 1.5f);
-    for (int i = 1; i < 3; ++i)
+    for (int i = 1; i < inserts::slots; ++i)
     {
         auto& s = slots[(size_t)i];
-        if (!s.plugin || mix[(size_t)(i + 4)] > .5f || buffer.getNumSamples() > s.dry.getNumSamples()) continue;
+        if (!s.plugin || mix[inserts::bypass(i)] > .5f || buffer.getNumSamples() > s.dry.getNumSamples()) continue;
+        if(processedLatency)*processedLatency+=juce::jmax(0,s.plugin->getLatencySamples());
         for (int frame = 0; frame < buffer.getNumSamples(); ++frame)
         {
             for (int c = 0; c < 2; ++c)
@@ -113,15 +166,23 @@ void PluginRack::process(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& mid
         // Temporarily apply MSEG offsets to the same four parameters shown on each
         // FX row. Restore the base without emitting automation/gesture notifications.
         std::array<float,4> base {};std::array<juce::AudioProcessorParameter*,4> changed {};
-        for(int k=0;k<juce::jmin(4,s.plugin->getParameters().size());++k)
+        for(int k=0;k<4;++k)
         {
-            auto* p=s.plugin->getParameters()[k];float offset=fxOffsets[(size_t)(i-1)*4+(size_t)k];
-            if(offset!=0&&p->isAutomatable()){base[(size_t)k]=p->getValue();changed[(size_t)k]=p;p->setValue(juce::jlimit(0.f,1.f,base[(size_t)k]+offset));}
+            if(!juce::isPositiveAndBelow(s.knobs[k],s.plugin->getParameters().size()))continue;
+            auto* p=s.plugin->getParameters()[s.knobs[k]];float offset=fxOffsets[(size_t)(i-1)*4+(size_t)k];
+            if(offset!=0&&p->isAutomatable())
+            {
+                base[(size_t)k]=p->getValue();changed[(size_t)k]=p;float effective=juce::jlimit(0.f,1.f,base[(size_t)k]+offset);p->setValue(effective);
+                // Read the same base/effective values under the existing try-lock.
+                // No extra plugin locks, parameter calls, or sound changes.
+                if(activity&&mix[inserts::wet(i)]>0)for(int curve=0;curve<2;++curve)
+                    if(std::abs(effective-juce::jlimit(0.f,1.f,base[(size_t)k]+offset-activity->offsets[(size_t)curve][(size_t)(i-1)*4+(size_t)k]))>1.f/127)activity->affected[(size_t)curve]=true;
+            }
         }
         s.plugin->setPlayHead(playHead); s.plugin->processBlock(buffer, midi);
         for(int k=0;k<4;++k)if(changed[(size_t)k])changed[(size_t)k]->setValue(base[(size_t)k]);
         if(s.plugin->getTotalNumOutputChannels()==1)buffer.copyFrom(1,0,buffer,0,0,buffer.getNumSamples());
-        float wet = mix[(size_t)i];
+        float wet = mix[inserts::wet(i)];
         buffer.applyGain(wet);
         for (int c = 0; c < 2; ++c) buffer.addFrom(c, 0, s.dry, c, 0, buffer.getNumSamples(), 1.f - wet);
     }
@@ -132,25 +193,49 @@ void PluginRack::process(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& mid
 std::shared_ptr<juce::AudioProcessor> PluginRack::instance(int slot) const
 {
     const juce::ScopedLock lock(mutex);
-    return juce::isPositiveAndBelow(slot, 3) ? slots[(size_t)slot].plugin : nullptr;
+    return juce::isPositiveAndBelow(slot, inserts::slots) ? slots[(size_t)slot].plugin : nullptr;
 }
-juce::String PluginRack::name(int slot) const { const juce::ScopedLock lock(mutex); if(!juce::isPositiveAndBelow(slot,3))return "EMPTY"; auto& s=slots[(size_t)slot]; return s.plugin?s.plugin->getName():s.descriptor.path.isNotEmpty()?"MISSING "+s.descriptor.name:"EMPTY"; }
+juce::String PluginRack::name(int slot) const { const juce::ScopedLock lock(mutex); if(!juce::isPositiveAndBelow(slot,inserts::slots))return "EMPTY"; auto& s=slots[(size_t)slot]; return s.plugin?s.plugin->getName():s.descriptor.path.isNotEmpty()?"MISSING "+s.descriptor.name:"EMPTY"; }
 juce::String PluginRack::parameterID(int slot, int index) const
 {
     auto p = instance(slot); if (!p || !juce::isPositiveAndBelow(index, p->getParameters().size())) return {};
-    auto* param = p->getParameters()[index];
-    if (auto* hosted = dynamic_cast<juce::HostedAudioProcessorParameter*>(param)) return hosted->getParameterID();
-    if (auto* withId = dynamic_cast<juce::AudioProcessorParameterWithID*>(param)) return withId->paramID;
-    return juce::String(index);
+    return stableParameterId(p->getParameters()[index],index);
 }
-void PluginRack::control(int slot, int index, float value, bool realtime)
+int PluginRack::fxIndex(int slot,int knob) const
 {
-    if (realtime && !mutex.tryEnter()) return;
+    const juce::ScopedLock lock(mutex);
+    return slot>0&&slot<inserts::slots&&juce::isPositiveAndBelow(knob,4)?slots[slot].knobs[knob]:-1;
+}
+bool PluginRack::assignFx(int slot,int knob,int index)
+{
+    juce::Array<juce::var> defaults;
+    juce::File file;
+    {
+    const juce::ScopedLock lock(mutex);
+    if(slot<=0||slot>=inserts::slots||!juce::isPositiveAndBelow(knob,4))return false;
+    auto& s=slots[slot];
+    if(!s.plugin||!juce::isPositiveAndBelow(index,s.plugin->getParameters().size())||!s.plugin->getParameters()[index]->isAutomatable())return false;
+    for(int k=0;k<4;++k)if(k!=knob&&s.knobs[k]==index)
+    {
+        std::swap(s.knobs[k],s.knobs[knob]);std::swap(s.knobIds[k],s.knobIds[knob]);break;
+    }
+    s.knobs[knob]=index;s.knobIds[knob]=parameterID(slot,index);
+    for(auto ix:s.knobs)defaults.add(parameterID(slot,ix));
+    file=fxDefaultFile(s.descriptor);
+    }
+    return file.getParentDirectory().createDirectory().wasOk()&&file.replaceWithText(juce::JSON::toString(defaults));
+}
+bool PluginRack::control(int slot, int index, float value, bool realtime,bool mapped)
+{
+    if (realtime && !mutex.tryEnter()) return false;
     if (!realtime) mutex.enter();
-    if (juce::isPositiveAndBelow(slot, 3))
+    bool applied=false;
+    if(mapped)index=slot>0&&slot<inserts::slots&&juce::isPositiveAndBelow(index,4)?slots[slot].knobs[index]:-1;
+    if (juce::isPositiveAndBelow(slot, inserts::slots))
         if (auto& p = slots[(size_t)slot].plugin)
-            if (juce::isPositiveAndBelow(index, p->getParameters().size())) p->getParameters()[index]->setValueNotifyingHost(value);
+            if (juce::isPositiveAndBelow(index, p->getParameters().size())) { p->getParameters()[index]->setValueNotifyingHost(value);applied=true; }
     mutex.exit();
+    return applied;
 }
 int PluginRack::parameterIndex(int slot, const juce::String& id) const
 {
@@ -158,19 +243,26 @@ int PluginRack::parameterIndex(int slot, const juce::String& id) const
     for (int i = 0; i < p->getParameters().size(); ++i) if (parameterID(slot, i) == id) return i;
     return -1;
 }
-int PluginRack::latency(bool hostedSource, const std::array<float, 8>& mix) const
+int PluginRack::latency(bool hostedSource, const Mix& mix) const
 {
     const juce::ScopedLock lock(mutex); int result = 0;
-    for (int i = hostedSource ? 0 : 1; i < 3; ++i) if (slots[(size_t)i].plugin && (i == 0 || mix[(size_t)(i + 4)] <= .5f)) result += slots[(size_t)i].plugin->getLatencySamples();
+    for (int i = hostedSource ? 0 : 1; i < inserts::slots; ++i) if (slots[(size_t)i].plugin && (i == 0 || mix[inserts::bypass(i)] <= .5f)) result += slots[(size_t)i].plugin->getLatencySamples();
     return result;
 }
 juce::var PluginRack::save() const
 {
     const juce::ScopedLock lock(mutex); juce::Array<juce::var> result;
-    for (const auto& s : slots)
+    for(int slot=0;slot<inserts::slots;++slot)
     {
+        const auto& s=slots[slot];
         if (!s.plugin && s.descriptor.path.isEmpty()) { result.add(juce::var()); continue; }
         auto state = s.descriptor.toJson(); juce::MemoryBlock data = s.missingState; if(s.plugin)s.plugin->getStateInformation(data);
+        if(slot>0)
+        {
+            juce::Array<juce::var> ids;
+            for(int k=0;k<4;++k)ids.add(s.plugin&&s.knobs[k]>=0?parameterID(slot,s.knobs[k]):s.knobIds[k]);
+            state.getDynamicObject()->setProperty("fxKnobs",ids);
+        }
         state.getDynamicObject()->setProperty("state", data.toBase64Encoding()); result.add(state);
     }
     return result;
@@ -178,14 +270,27 @@ juce::var PluginRack::save() const
 juce::String PluginRack::restore(const juce::var& state)
 {
     juce::String errors;
-    if (auto* array = state.getArray()) if (array->size() == 3)
-        for (int i = 0; i < 3; ++i)
+    if (auto* array = state.getArray()) if (array->size() == 3 || array->size() == inserts::slots)
+        for (int i = 0; i < inserts::slots; ++i)
         {
             remove(i);
+            if (i>=array->size()) continue;
             if (!(*array)[i].isObject()) continue;
             auto description = HostedDescriptor::fromJson((*array)[i]);
             juce::MemoryBlock data; data.fromBase64Encoding((*array)[i].getProperty("state", {}).toString());
             auto error = load(i, description, &data);
+            auto ids=(*array)[i]["fxKnobs"];
+            if(i>0&&ids.isArray()&&ids.size()==4)
+            {
+                const juce::ScopedLock lock(mutex);
+                auto& s=slots[i];
+                for(int k=0;k<4;++k)
+                {
+                    s.knobIds[k]=ids[k].toString();
+                    s.knobs[k]=s.knobIds[k].isEmpty()?-1:parameterIndex(i,s.knobIds[k]);
+                    for(int j=0;j<k;++j)if(s.knobs[j]==s.knobs[k])s.knobs[k]=-1;
+                }
+            }
             if (error.isNotEmpty()) { const juce::ScopedLock lock(mutex); slots[(size_t)i].descriptor=description; slots[(size_t)i].missingState=data; errors += description.name + ": " + error + "\n"; }
         }
     return errors;

@@ -1,11 +1,38 @@
-# Device-based mixer and recorder — Windows preview 0.9
+# Device-based mixer and recorder — Windows preview 0.35.1
+
+## DT Return FX
+
+Open **MIX > RETURN FX**, or click **FX >** beside the return in COMP MIX. Choose a slot to load a VST3 or CLAP effect. The ON/OFF buttons bypass individual inserts, and the interface icons open their editors. Select the stereo return inputs and enable monitoring in **Preferences > Routing** to hear the chain.
+
+The chain and bypass settings save with the project. Individual DT input files capture the device signal directly. Enable **Companion Mix** in Recorder Inputs to also capture the processed return with the Companion engines. The monitor compensates for reported return plug-in latency by delaying whichever paths arrive earlier. The relative timing adjustment remains available for physical routing.
+
 
 Track 8 has COMP MIX, DT MIX and REC pages. Close the previous Companion before
-opening the executable in dist/0.9.0; only one standalone instance runs.
+opening the executable in dist/0.35.1. Only one standalone instance runs.
+
+Drag a vertical mixer strip to change its level. Shift slows the movement.
+COMP MIX shows four wide engine strips, each marked with its slot and engine.
+Return and Master sit on the right. Double-click to reset a strip.
+You can mix the eight Digitakt tracks entirely on the hardware.
+DT MIX uses the eight hardware MIDI levels. An unset level shows `--` until
+the first edit. Clicking without dragging sends nothing.
+
+REC shows vertical bars on a shared -48 to 0 dBFS scale. A thin
+line holds each recent peak. Hover over a strip for a longer source label
+and its peak in dBFS. Lighted bars can include disarmed inputs. Check INPUTS
+for the complete lane list and arming status.
+
+REC has live meters for the first eight named device lanes, the Main L/R pair,
+and the four Companion stems. The middle meters show the configured monitor
+return when the driver doesn't identify a Main pair. Hardware meters use physical channel assignments, combine
+stereo lane peaks and show unavailable sources as `--`. With no lanes configured,
+they show the first eight physical inputs and their driver names. These meters
+run before and during recording. Project part changes keep the same take and
+sample counter running. See PARTS_AND_PRESETS.md for setup details.
 
 ## Allocate recorder lanes
 
-1. Choose an audio driver/device in UTILITY > Audio / MIDI.
+1. Choose an audio driver/device in UTILITY > Audio.
 2. Open track 8 > REC > INPUTS. The panel detects the selected device's complete
    input/output names and displays which channels are enabled. Outputs are
    playback destinations. Recorder lanes capture device inputs, including driver
@@ -21,16 +48,22 @@ opening the executable in dist/0.9.0; only one standalone instance runs.
    the selected monitor return channels. Disabled inputs remain visible in the
    list. Device changes finalize an active take, so assignments and enable
    controls are frozen while recording.
-6. Optionally select **Record Companion mix**. Companion sound tracks 1–4 and both
+6. On REC, click **MAIN OFF** to enable the dedicated **DT-Main.wav** file. The
+   setting saves with the project. **MAIN ON** means both named Main inputs are
+   enabled. If it shows **MAIN --**, check the Main L/R entries in **INPUTS** and
+   use **Enable assigned inputs**. A take with an unavailable Main input still
+   records the other armed sources and reports the missing pair in Recording.json.
+7. Optionally select **Record Companion mix**. Companion sound tracks 1–4 and both
    modulation CC lanes are always recorded. The monitor left/right selectors
    are independent of the recorder lane assignments; monitoring remains an
-   explicit toggle in Routing / latency.
-7. Use REC > FOLDER to choose a parent folder, then RECORD. STOP / SAVE flushes
+   explicit toggle in Routing.
+8. Use REC > FOLDER to choose a parent folder, then RECORD. STOP / SAVE flushes
    and finalizes a new timestamped take folder. Audio must be running/prepared.
 
-No Digitakt channel layout is built into the recorder. To capture Digitakt I
-main, eight internal tracks and external L/R, allocate lanes to those names if
-reported by the selected driver. Elektron's Overbridge ASIO table lists Main L/R
+The dedicated Main take uses the driver's named Main inputs. To capture the
+eight internal tracks and external L/R, allocate lanes to those names if
+reported by the selected driver. You can also assign a stereo lane manually
+when the driver uses generic names for the Main pair. Elektron's Overbridge ASIO table lists Main L/R
 at inputs1–2, tracks1–8 at3–10, and External In L/R at11–12. Use the detected list
 as the source of truth; another device, USB mode or driver can expose a different
 layout. Digitakt II and unrelated interfaces use the same generic lane editor.
@@ -43,6 +76,7 @@ The separate DT MIX and DT FX controls still use Digitakt I MIDI mappings.
 | File | Content |
 | --- | --- |
 | 01-Lane name.wav … | Armed and available device lanes, mono or stereo as selected |
+| DT-Main.wav | Optional stereo Digitakt Main input, before Companion return FX, faders and delay |
 | Companion-1.wav … Companion-4.wav | Four stereo synth/plugin stems |
 | Companion-Mix.wav | Optional final stereo app output, after master |
 | Modulation.mid | Tempo plus one CC lane for each modulation curve |
@@ -87,7 +121,7 @@ cannot always be distinguished.
 
 Preview0.8 projects migrate their old enabled-input positions when the current
 device inventory is available. Check those migrated assignments against the
-source device before recording. New project states use layout version7 and
+source device before recording. New project states use layout version8 and
 include recorderRouting and independent monitor input choices.
 
 ## Mixer and timing

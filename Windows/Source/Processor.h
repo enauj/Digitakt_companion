@@ -3,9 +3,13 @@
 #include "PatchState.h"
 #include "HardwareMidi.h"
 #include "ModulationCurve.h"
+#include "ModulationLayout.h"
 #include "MidiMap.h"
+#include "AutoChannel.h"
 #include "TransportClock.h"
 #include "SessionRecorder.h"
+#include "ActivityIndicators.h"
+#include "ProjectParts.h"
 
 class CompanionProcessor final : public juce::AudioProcessor
 {
@@ -23,16 +27,22 @@ public:
     double getTailLengthSeconds() const override {return 5.;}
     bool hasEditor() const override {return true;}
     juce::AudioProcessorEditor* createEditor() override;
-    int getNumPrograms() override {return 1;}
-    int getCurrentProgram() override {return 0;}
-    void setCurrentProgram(int) override {}
-    const juce::String getProgramName(int) override {return "Current project";}
+    int getNumPrograms() override {return 16;}
+    int getCurrentProgram() override {return parts->current.load();}
+    void setCurrentProgram(int program) override {requestPart(program);}
+    const juce::String getProgramName(int program) override {return "Part "+juce::String(program+1).paddedLeft('0',2);}
     void changeProgramName(int,const juce::String&) override {}
     void getStateInformation(juce::MemoryBlock&) override;
     void setStateInformation(const void*,int) override;
     juce::var state(bool includeRack=true) const;
     bool restore(const juce::var&,bool notifyHost=true);
     int track() const {return selectedTrack.load();}
+    std::atomic<int> autoChannel {0}; // Standalone MIDI preference, independent of projects.
+    std::atomic<int> pageControlChannel {0},pageControlFirstCC {112};
+    std::array<std::atomic<int>,8> pageLearnedCC {{-1,-1,-1,-1,-1,-1,-1,-1}};
+    std::atomic<int> pageLearnSlot {-1};
+    std::array<std::atomic<bool>,4> hostedSourceMuted {};
+    std::atomic<bool> pageControlsVisible {true};
     int soundTrack() const {return lastSoundTrack.load();}
     int engine(int t=-1) const {auto n=(size_t)(t<0?soundTrack():juce::jlimit(0,3,t));return hostingEnabled&&pluginSources[n].load()?3:engines[n]->getIndex();}
     int channel(int t=-1) const {return 1+juce::roundToInt(channels[(size_t)(t<0?soundTrack():juce::jlimit(0,3,t))]->get()*15.f);}
@@ -46,10 +56,30 @@ public:
     int pageCount(int track) const;
     bool isVoicePage(int t,int p) const {return t>=0&&t<4&&!isPluginTrack(t)&&engine(t)==0&&p==(hostingEnabled?4:3);}
     bool isVoicePage() const {return isVoicePage(track(),page.load());}
+    int filterDetailPage(int t) const {return (hostingEnabled?4:3)+(engine(t)==0?1:0);}
+    bool isFilterDetailPage(int t,int p) const {return t>=0&&t<4&&!isPluginTrack(t)&&p==filterDetailPage(t);}
+    bool isFilterDetailPage() const {return isFilterDetailPage(track(),page.load());}
+    int extraFxPage(int t) const {return filterDetailPage(t)+1;}
+    int fxFirst(int t,int p) const
+    {
+        if(!hostingEnabled||t<0||t>=4||isPluginTrack(t))return 0;
+        return p==3?1:p==extraFxPage(t)?3:0;
+    }
+    int fxFirst() const {return fxFirst(track(),page.load());}
+    int fmDetailPage(int t) const {return filterDetailPage(t)+1+(hostingEnabled?1:0);}
+    bool isFmDetailPage(int t,int p) const {return t>=0&&t<4&&engine(t)==2&&p==fmDetailPage(t);}
+    int ampDetailPage(int t) const {return fmDetailPage(t)+(engine(t)==2?1:0);}
+    bool isAmpDetailPage(int t,int p) const {return t>=0&&t<4&&!isPluginTrack(t)&&p==ampDetailPage(t);}
+    std::array<std::array<std::atomic<bool>,2>,4> envelopeSync {};
+    int nativeSection(int t,int p) const {return (isVoicePage(t,p)||isFmDetailPage(t,p))?0:isFilterDetailPage(t,p)?1:isAmpDetailPage(t,p)?2:fxFirst(t,p)?3:p;}
     void setCC(int,int);
-    std::array<float,8> mixValues(int t=-1) const;
-    PluginRack& rackForTrack(int t) {return synthRacks[(size_t)juce::jlimit(0,3,t)];}
-    const PluginRack& rackForTrack(int t) const {return synthRacks[(size_t)juce::jlimit(0,3,t)];}
+    PluginRack::Mix mixValues(int t=-1) const;
+    static constexpr int returnFxTrack=7,returnFxPage=3;
+    PluginRack returnRack;
+    bool returnFxBypassed(int slot) const {return returnBypassed[(size_t)(slot-1)].load();}
+    void setReturnFxBypass(int slot,bool bypass);
+    PluginRack& rackForTrack(int t) {if(t==returnFxTrack)return returnRack;return synthRacks[(size_t)juce::jlimit(0,3,t)];}
+    const PluginRack& rackForTrack(int t) const {if(t==returnFxTrack)return returnRack;return synthRacks[(size_t)juce::jlimit(0,3,t)];}
     PluginRack& currentRack() {return rackForTrack(soundTrack());}
     const PluginRack& currentRack() const {return rackForTrack(soundTrack());}
     void setFxBypass(int,bool);
@@ -57,6 +87,7 @@ public:
     juce::String controlName(int) const;
     juce::String controlText(int) const;
     int controlCC(int slot) const;
+    int controlExtraCC(int slot) const {return isModTrack()?companion::modui::extraCC(page.load(),slot):-1;}
     int controlChannel() const;
     void setControlChannel(int track,int channel);
     juce::String modulationTargetName(int track,int destination) const;
@@ -68,6 +99,26 @@ public:
     void setControl(int,float,bool realtime=false);
     void beginGesture(int);
     void endGesture(int);
+    struct ModulationDisplay
+    {
+        float value=0;
+        int assigned=0,active=0; // One bit per curve.
+    };
+    ModulationDisplay modulationDisplay(int destination,float base) const;
+    float effectiveControlValue(int slot,ModulationDisplay* display=nullptr) const;
+    bool toggleTransport() {if(!hostingEnabled)return false;transport.requestToggle();return true;}
+    std::unique_ptr<ProjectParts> parts {std::make_unique<ProjectParts>()};
+    void requestPart(int part){parts->request(part,beats.load());}
+    EngineSettings engineSettings(int track) const;
+    PartSettings partSettings() const;
+    juce::var enginePreset(int track,const juce::String& name) const;
+    bool loadEnginePreset(int track,const juce::var&);
+    bool canResetControl(int track,int page,int slot) const;
+    bool resetControl(int track,int page,int slot,int vertexId=-1);
+    int controlModulationDestination(int track,int page,int slot) const;
+    int controlModulationRoute(int track,int page,int slot,int curve) const;
+    int addControlModulation(int track,int page,int slot,int curve);
+    void removeControlModulation(int track,int page,int slot,int curve);
     void assignMacro(int macro,int rackSlot,int index);
     void resetMacros(int t=-1);
     juce::AudioProcessorParameter* controlParameter(int) const;
@@ -75,10 +126,12 @@ public:
     void removePlugin(int,int targetTrack=-1);
     void updateLatency();
     std::array<std::array<juce::AudioParameterFloat*,40>,4> trackSound;
+    std::array<juce::AudioParameterFloat*,4> fmIndexDecay;
     std::array<juce::AudioParameterChoice*,4> engines;
     std::array<juce::AudioParameterFloat*,4> channels;
     std::array<juce::AudioParameterBool*,4> mono;
     std::array<juce::AudioParameterFloat*,4> glide;
+    std::array<juce::AudioParameterChoice*,4> filterStages;
     std::array<std::array<juce::AudioParameterFloat*,7>,4> trackMix;
     std::array<PluginRack,4> synthRacks;
     PluginRack& rack {synthRacks[3]}; // Legacy project/import API.
@@ -90,9 +143,28 @@ public:
     std::array<std::atomic<int>,8> cc; // Legacy schema field; MidiMap.h owns current fixed addresses.
     std::array<std::atomic<int>,8> trackPages;
     std::array<std::atomic<float>,4> trackPeaks;
+    companion::ActivityMeters activityMeters;
+    companion::BasicActivityMeters<64> inputMeters;
     HardwareMidi hardware;
     ModulationCurve modulation,modulation2;
     TransportClock transport;
+    std::atomic<bool> relayClock {false},clockReady {false};
+    std::atomic<juce::uint32> lastClockQueued {0};
+    juce::String clockStatus() const
+    {
+        if(!clockReady.load())return "CLOCK OUT OFFLINE";
+        if(!isAudioPrepared())return "START AUDIO TO RUN CLOCK";
+        if(transport.source.load()==TransportClock::digitakt)
+        {
+            if(!relayClock.load())return "EXTERNAL / FORWARDING OFF";
+            if(!transport.available.load())return "WAITING FOR EXTERNAL CLOCK";
+        }
+        auto stamp=lastClockQueued.load();
+        if(!stamp||juce::Time::getMillisecondCounter()-stamp>650)return "NO CLOCK PULSES";
+        return transport.source.load()==TransportClock::companion?"CLOCK OUT / INTERNAL":"CLOCK OUT / FORWARDING";
+    }
+    // Standalone only. Installed before audio starts and detached after it stops.
+    std::function<void(juce::MidiBuffer&,const juce::MidiBuffer&,double)> sendMidiBlock;
     SessionRecorder recorder;
     RecorderRouting recorderRouting;
     std::array<std::atomic<int>,2> monitorInputs;
@@ -100,8 +172,11 @@ public:
     RecorderDevice recorderDevice() const {const juce::ScopedLock lock(deviceMutex);return deviceInfo;}
     std::atomic<int> mixerChannel {16},availableInputs {0};
     juce::AudioParameterFloat* masterLevel=nullptr;
-    juce::Result startRecording(const juce::File&);
+    std::atomic<bool> recordWithTransport {true};
+    juce::Result startRecording(const juce::File&,bool followTransport=false);
+    std::shared_ptr<copperwild::Service> ensureAdventures(); // UI/control thread only.
     double currentSampleRate() const {return rate;}
+    bool isAudioPrepared() const {return audioPrepared.load();}
     std::atomic<bool> monitorEnabled {false};
     std::atomic<float> monitorGain {1},alignmentMs {0},monitorPeak {0};
     juce::MidiKeyboardState keyboard;
@@ -134,18 +209,33 @@ private:
     std::array<bool,2> lastCurveEnabled {};
     int untilCurveCC=0;
     bool wasRecording=false;
+    std::array<uint8_t,2048> adventureLastCC {};
+    uint64_t adventureSerial=0;
     std::atomic<bool> audioPrepared {false};
     juce::LinearSmoothedValue<float> masterSmooth;
     juce::MidiBuffer clockOutput;
     int inputDelayPosition=0;
     std::array<juce::MidiBuffer,4> routed;
+    companion::midi::AutoChannel autoRouting;
     std::array<int,4> lastEngines {{-1,-1,-1,-1}},delayPosition {};
+    std::array<std::array<float,2>,4> previousTrackSample {},partCorrection {};
+    std::array<int,4> partRampRemaining {};
+    std::array<bool,4> partTransition {};
     std::array<std::atomic<bool>,4> trackPanic;
     std::array<std::atomic<bool>,4> pluginSources;
+    // Standalone-only inserts. Avoid changing exported DAW automation ordinals.
+    struct ExtraMix { std::atomic<float> wet {1}, bypass {0}; };
+    std::array<std::array<ExtraMix,2>,4> extraMix;
+    std::array<std::atomic<bool>,inserts::count> returnBypassed {};
     std::array<std::atomic<int>,4> trackLatency;
+    juce::MidiBuffer returnMidi;
+    PluginRack::Mix returnFxMix() const;
     std::atomic<int> selectedTrack {0},lastSoundTrack {0},maximumLatency {0};
     double rate=48000;
     int64_t sampleCounter=0;
     juce::AudioProcessorParameter* parameterFor(int t,int p,int slot) const;
     void setTrackControl(int t,int p,int slot,float,bool realtime);
+    bool applyPageControl(int track,int page,int slot,float value);
+    void processParts();
+    void applyEngineSettings(int,const EngineSettings&);
 };

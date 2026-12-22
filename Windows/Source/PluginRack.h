@@ -1,9 +1,17 @@
 #pragma once
 #include "ClapHost.h"
+#include "InsertLayout.h"
 
 class PluginRack
 {
 public:
+    using Mix=std::array<float,12>;
+    using Offsets=std::array<float,inserts::parameters>;
+    struct ModulationActivity
+    {
+        std::array<Offsets,2> offsets; // Caller fills when collecting.
+        std::array<bool,2> affected {};
+    };
     PluginRack();
     ~PluginRack();
     std::vector<HostedDescriptor> discover(const juce::File&);
@@ -12,13 +20,28 @@ public:
     void prepare(double, int);
     void release();
     void panic();
-    void process(juce::AudioBuffer<float>&, juce::MidiBuffer&, bool hostedSource, const std::array<float, 8>& mix, juce::AudioPlayHead*, const std::array<float,8>& fxOffsets = {});
+    struct SourceOffsets
+    {
+        std::array<int,8> indices {};
+        std::array<float,8> amounts {};
+        int count=0;
+        void add(int index,float offset)
+        {
+            for(int i=0;i<count;++i)if(indices[i]==index){amounts[i]+=offset;return;}
+            if(count<8){indices[count]=index;amounts[count++]=offset;}
+        }
+    };
+    int fxIndex(int slot,int knob) const;
+    bool assignFx(int slot,int knob,int index);
+    void process(juce::AudioBuffer<float>&, juce::MidiBuffer&, bool hostedSource, const Mix& mix, juce::AudioPlayHead*, const Offsets& fxOffsets = {},ModulationActivity* activity=nullptr,const SourceOffsets* source=nullptr,bool muteSource=false,int* processedLatency=nullptr);
     std::shared_ptr<juce::AudioProcessor> instance(int slot) const;
+    // Buttons can check availability without polling the processing lock.
+    bool loaded(int slot) const { return juce::isPositiveAndBelow(slot,inserts::slots) && (loadedSlots.load() & (1u << slot)) != 0; }
     juce::String name(int slot) const;
     juce::String parameterID(int slot, int index) const;
-    void control(int slot, int index, float value, bool realtime = false);
+    bool control(int slot, int index, float value, bool realtime = false,bool mapped=false);
     int parameterIndex(int slot, const juce::String& id) const;
-    int latency(bool hostedSource, const std::array<float, 8>& mix) const;
+    int latency(bool hostedSource, const Mix& mix) const;
     juce::var save() const;
     juce::String restore(const juce::var&);
 private:
@@ -26,13 +49,16 @@ private:
     {
         std::shared_ptr<juce::AudioProcessor> plugin;
         HostedDescriptor descriptor;
+        std::array<int,4> knobs {0,1,2,3};
+        std::array<juce::String,4> knobIds;
         juce::MemoryBlock missingState;
         juce::AudioBuffer<float> dry, delay;
         int delayPosition = 0, delaySamples = 0;
         void prepare(double, int);
     };
     mutable juce::CriticalSection mutex;
-    std::array<Slot, 3> slots;
+    std::atomic<unsigned> loadedSlots {0};
+    std::array<Slot, inserts::slots> slots;
     juce::AudioPluginFormatManager formats;
     double sampleRate = 48000;
     int blockSize = 512;
