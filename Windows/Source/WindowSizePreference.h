@@ -1,9 +1,11 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
+#if JUCE_WINDOWS
 #ifndef NOMINMAX
  #define NOMINMAX
 #endif
 #include <windows.h>
+#endif
 #include <array>
 
 namespace companion::windowSize
@@ -14,6 +16,7 @@ inline juce::String displayKey(const juce::Component& component)
 {
     const auto* peer=component.getPeer();
     if(peer==nullptr)return {};
+#if JUCE_WINDOWS
     const auto hwnd=static_cast<HWND>(peer->getNativeHandle());
     const auto monitor=MonitorFromWindow(hwnd,MONITOR_DEFAULTTONULL);
     MONITORINFOEXW monitorInfo {};
@@ -24,6 +27,12 @@ inline juce::String displayKey(const juce::Component& component)
     const auto id=EnumDisplayDevicesW(monitorInfo.szDevice,0,&device,EDD_GET_DEVICE_INTERFACE_NAME)&&device.DeviceID[0]!=0
         ?juce::String(device.DeviceID):juce::String(monitorInfo.szDevice);
     return juce::String::toHexString(id.hashCode64());
+#else
+    const auto* display=juce::Desktop::getInstance().getDisplays().getDisplayForRect(component.getScreenBounds());
+    if(display==nullptr)return {};
+    const auto id=display->totalArea.toString()+"/"+juce::String(display->scale);
+    return juce::String::toHexString(id.hashCode64());
+#endif
 }
 inline juce::File preferenceFile(const char* window,const juce::String& display={})
 {

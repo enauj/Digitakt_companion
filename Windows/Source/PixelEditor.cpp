@@ -12,8 +12,31 @@
 namespace
 {
 const juce::Colour yellow(companion::display::yellow),dim(0xff7b6a0b),previewInk(0xffb8a31d);
-juce::File commonPlugins(const juce::String& format){return juce::File(juce::SystemStats::getEnvironmentVariable("CommonProgramFiles","C:/Program Files/Common Files")).getChildFile(format);}
-juce::File userPlugins(const juce::String& format){return juce::File(juce::SystemStats::getEnvironmentVariable("LOCALAPPDATA",juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getFullPathName())).getChildFile("Programs/Common").getChildFile(format);}
+juce::File commonPlugins(const juce::String& format)
+{
+#if JUCE_MAC
+    return juce::File("/Library/Audio/Plug-Ins").getChildFile(format);
+#else
+    return juce::File(juce::SystemStats::getEnvironmentVariable("CommonProgramFiles","C:/Program Files/Common Files")).getChildFile(format);
+#endif
+}
+juce::File userPlugins(const juce::String& format)
+{
+#if JUCE_MAC
+    return juce::File("~/Library/Audio/Plug-Ins").getChildFile(format);
+#else
+    return juce::File(juce::SystemStats::getEnvironmentVariable("LOCALAPPDATA",juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getFullPathName())).getChildFile("Programs/Common").getChildFile(format);
+#endif
+}
+juce::File packageFolder()
+{
+    const auto executable=juce::File::getSpecialLocation(juce::File::currentExecutableFile);
+#if JUCE_MAC
+    return executable.getParentDirectory().getParentDirectory().getParentDirectory().getParentDirectory();
+#else
+    return executable.getParentDirectory();
+#endif
+}
 const char* synthPages[]={"OSC","FILT","AMP","FX","VOICE"};
 const char* hostPages[]={"CHAIN","PARAM","MIX"};
 const char* hardwarePages[]={"DELAY","REVERB","DLY SEND","REV SEND"};
@@ -1371,7 +1394,7 @@ void PixelEditor::utility()
 }
 void PixelEditor::choosePatch(bool save)
 {
-    if(chooser)return;auto folder=juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile("Patches");
+    if(chooser)return;auto folder=packageFolder().getChildFile("Patches");
     if(!folder.isDirectory())folder=juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
     chooser=std::make_unique<juce::FileChooser>(save?"Save Companion project":"Load Companion project",folder.getChildFile(save?"Companion Patch.json":"Init.json"),"*.json",false);
     int flags=juce::FileBrowserComponent::canSelectFiles|(save?juce::FileBrowserComponent::saveMode|juce::FileBrowserComponent::warnAboutOverwriting:juce::FileBrowserComponent::openMode);
@@ -1387,7 +1410,7 @@ void PixelEditor::choosePatch(bool save)
 void PixelEditor::slotMenu(int slot,bool returnFx)
 {
     juce::PopupMenu menu;menu.addItem(1,"Load VST3 / CLAP (browse)...");
-    menu.addItem(20,"Load from Common Files / VST3...",commonPlugins("VST3").isDirectory());menu.addItem(21,"Load from Common Files / CLAP...",commonPlugins("CLAP").isDirectory());
+    menu.addItem(20,"Load from system VST3 folder...",commonPlugins("VST3").isDirectory());menu.addItem(21,"Load from system CLAP folder...",commonPlugins("CLAP").isDirectory());
     menu.addItem(22,"Load from user VST3 folder...",userPlugins("VST3").isDirectory());menu.addItem(23,"Load from user CLAP folder...",userPlugins("CLAP").isDirectory());
     menu.addItem(24,"Load bundled Companion plugin...");menu.addSeparator();bool loaded=(returnFx?processor.returnRack:processor.currentRack()).loaded(slot);
     menu.addItem(2,"Open plugin editor",loaded);menu.addItem(3,"Remove plugin",loaded);
@@ -1408,7 +1431,7 @@ void PixelEditor::slotMenu(int slot,bool returnFx)
     menu.showMenuAsync(menuOptions(),[safe=juce::Component::SafePointer<PixelEditor>(this),slot,returnFx](int action){
         if(!safe||safe->handleWindowSize(action))return;const int target=returnFx?CompanionProcessor::returnFxTrack:-1;if(action==1)safe->choosePlugin(slot,{},target);
         if(action>=20&&action<=23)safe->choosePlugin(slot,action<22?commonPlugins(action%2?"CLAP":"VST3"):userPlugins(action%2?"CLAP":"VST3"),target);
-        if(action==24)safe->choosePlugin(slot,juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile("Plugins"),target);if(action==2)safe->openEditor(slot,returnFx);if(action==3){safe->closeHostedEditors();safe->processor.removePlugin(slot,target);}if(action==4&&returnFx)safe->processor.setReturnFxBypass(slot,!safe->processor.returnFxBypassed(slot));else if(action==4)safe->processor.setFxBypass(slot,safe->processor.mixValues()[inserts::bypass(slot)]<.5f);
+        if(action==24)safe->choosePlugin(slot,packageFolder().getChildFile("Plugins"),target);if(action==2)safe->openEditor(slot,returnFx);if(action==3){safe->closeHostedEditors();safe->processor.removePlugin(slot,target);}if(action==4&&returnFx)safe->processor.setReturnFxBypass(slot,!safe->processor.returnFxBypassed(slot));else if(action==4)safe->processor.setFxBypass(slot,safe->processor.mixValues()[inserts::bypass(slot)]<.5f);
         safe->updateNavigation();safe->repaint();
         if(action>=30&&action<34)safe->fxKnobMenu(slot,action-30);
         if(action>=10&&action<=14)safe->processor.setFxWet(slot,(action-10)*.25f);
@@ -1418,7 +1441,7 @@ void PixelEditor::choosePlugin(int slot,juce::File folder,int target)
 {
     if(chooser)return;
     if(folder==juce::File())folder=lastPluginFolder.isDirectory()?lastPluginFolder:commonPlugins("VST3").isDirectory()?commonPlugins("VST3"):commonPlugins("CLAP").isDirectory()?commonPlugins("CLAP"):juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
-    chooser=std::make_unique<juce::FileChooser>("Choose a Windows x64 VST3 or CLAP plugin",folder,"*.vst3;*.clap",false);
+    chooser=std::make_unique<juce::FileChooser>("Choose a VST3 or CLAP plugin",folder,"*.vst3;*.clap",false);
     chooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles|juce::FileBrowserComponent::canSelectDirectories,[safe=juce::Component::SafePointer<PixelEditor>(this),slot,target=target<0?processor.soundTrack():target](const juce::FileChooser& f){if(!safe)return;auto file=f.getResult();safe->chooser.reset();if(file!=juce::File()){safe->lastPluginFolder=file.getParentDirectory();safe->loadFile(slot,file,target);}});
 }
 void PixelEditor::loadFile(int slot,const juce::File& file,int targetTrack)

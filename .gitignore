@@ -3,6 +3,9 @@
 /Windows/dist/
 /Windows/third_party/
 /Windows/previews/
+/MacOS/build/
+/MacOS/dist/
+/MacOS/third_party/
 
 # Local recordings
 /Recordings/

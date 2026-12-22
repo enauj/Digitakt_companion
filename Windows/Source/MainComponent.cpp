@@ -118,7 +118,12 @@ MainComponent::~MainComponent()
 }
 juce::File MainComponent::sessionFile() const
 {
-    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("DigitaktCompanion").getChildFile("windows-session.json");
+#if JUCE_MAC
+    const auto* name="macos-session.json";
+#else
+    const auto* name="windows-session.json";
+#endif
+    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("DigitaktCompanion").getChildFile(name);
 }
 void MainComponent::resized(){if(editor)editor->setBounds(getLocalBounds());}
 void MainComponent::showSettings(int tab)

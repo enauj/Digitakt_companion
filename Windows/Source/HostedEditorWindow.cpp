@@ -1,8 +1,5 @@
 #include "HostedEditorWindow.h"
 #include "WindowSizePreference.h"
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
 #include "PixelFont.h"
 #include "DisplayPalette.h"
 
@@ -72,9 +69,11 @@ HostedEditorWindow::HostedEditorWindow(std::shared_ptr<juce::AudioProcessor> p, 
     if (owner) centreAroundComponent(owner, getWidth(), getHeight());
     else centreWithSize(getWidth(), getHeight());
     addToDesktop();
+#if JUCE_WINDOWS
     if (owner && owner->getPeer() && getPeer())
         SetWindowLongPtrW((HWND)getPeer()->getNativeHandle(), GWLP_HWNDPARENT,
                          (LONG_PTR)owner->getPeer()->getNativeHandle());
+#endif
     setVisible(true);
     fitEditor();
     toFront(true);

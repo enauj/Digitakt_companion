@@ -2,12 +2,21 @@
 #include <map>
 #include <cstring>
 #include <stdexcept>
+#if JUCE_WINDOWS
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#elif JUCE_MAC
+#import <AppKit/AppKit.h>
+#endif
 
 namespace { thread_local bool clapAudioThread = false;
 struct AudioScope { bool before = clapAudioThread; AudioScope() { clapAudioThread = true; } ~AudioScope() { clapAudioThread = before; } };
+#if JUCE_WINDOWS
+constexpr const char* editorApi=CLAP_WINDOW_API_WIN32;
+#elif JUCE_MAC
+constexpr const char* editorApi=CLAP_WINDOW_API_COCOA;
+#endif
 }
 
 juce::var HostedDescriptor::toJson() const
@@ -35,7 +44,19 @@ struct ClapProcessor::Module
     const clap_plugin_factory_t* factory = nullptr;
     explicit Module(const juce::File& file)
     {
-        if (!library.open(file.getFullPathName())) throw std::runtime_error("Cannot open CLAP library (Windows x64 required)");
+        auto executable=file.getFullPathName();
+#if JUCE_MAC
+        if(file.isDirectory())
+        {
+            @autoreleasepool
+            {
+                auto* path=[NSString stringWithUTF8String:executable.toRawUTF8()];
+                auto* bundle=[NSBundle bundleWithPath:path];
+                executable=juce::String::fromUTF8([[bundle executablePath] UTF8String]);
+            }
+        }
+#endif
+        if (executable.isEmpty()||!library.open(executable)) throw std::runtime_error("Cannot open CLAP library for this platform and CPU architecture");
         entry = reinterpret_cast<const clap_plugin_entry_t*>(library.getFunction("clap_entry"));
         if (entry == nullptr || !clap_version_is_compatible(entry->clap_version)) throw std::runtime_error("Invalid or incompatible CLAP entry");
         if (!entry->init(file.getFullPathName().toRawUTF8())) { entry = nullptr; throw std::runtime_error("CLAP initialization failed"); }
@@ -324,18 +345,24 @@ void ClapProcessor::setStateInformation(const void* bytes, int size)
 
 namespace
 {
+#if JUCE_WINDOWS || JUCE_MAC
 class ClapEditor final : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
     explicit ClapEditor(ClapProcessor& p) : AudioProcessorEditor(p), owner(p)
     {
         auto* gui = owner.nativeGui();
-        created = gui->create(owner.nativePlugin(), CLAP_WINDOW_API_WIN32, false);
+        created = gui->create(owner.nativePlugin(), editorApi, false);
         if (!created)
         {
             fallback = std::make_unique<juce::GenericAudioProcessorEditor>(owner);
             addAndMakeVisible(*fallback);setSize(fallback->getWidth(),fallback->getHeight());return;
         }
+#if JUCE_MAC
+        auto* view=[[NSView alloc] initWithFrame:NSZeroRect];
+        container.setView(view);
+        [view release];
+#endif
         addAndMakeVisible(container);
         uint32_t w = 640, h = 480;
         if (created) gui->get_size(owner.nativePlugin(), &w, &h);
@@ -346,7 +373,11 @@ public:
     {
         stopTimer();
         if (created) { owner.nativeGui()->hide(owner.nativePlugin()); owner.nativeGui()->destroy(owner.nativePlugin()); }
+#if JUCE_WINDOWS
         container.setHWND(nullptr);
+#else
+        container.setView(nullptr);
+#endif
     }
     void resized() override
     {
@@ -357,6 +388,7 @@ public:
 private:
     void updateScale()
     {
+#if JUCE_WINDOWS
         const auto nextScale=getPeer()->getPlatformScaleFactor();
         if(nextScale==scale)return;
         // CLAP Win32 sizes are physical pixels; JUCE components use logical pixels.
@@ -366,12 +398,16 @@ private:
         uint32_t width=0,height=0;
         if(gui->get_size(owner.nativePlugin(),&width,&height)&&width>=64&&height>=64&&width<=4096&&height<=4096)
             setSize(juce::roundToInt(width/scale),juce::roundToInt(height/scale));
+#endif
     }
     void attach()
     {
         if (created && !attached && getPeer())
         {
             updateScale();
+            clap_window_t window {};
+            window.api=editorApi;
+#if JUCE_WINDOWS
             if (!container.getHWND())
             {
                 auto hwnd=CreateWindowExW(0,L"STATIC",L"",WS_CHILD|WS_CLIPCHILDREN|WS_CLIPSIBLINGS,
@@ -379,7 +415,10 @@ private:
                 if(!hwnd)return;
                 container.setHWND(hwnd);container.setBounds(getLocalBounds());container.updateHWNDBounds();
             }
-            clap_window_t window {}; window.api = CLAP_WINDOW_API_WIN32; window.win32 = container.getHWND();
+            window.win32=container.getHWND();
+#else
+            window.cocoa=container.getView();
+#endif
             attached = owner.nativeGui()->set_parent(owner.nativePlugin(), &window);
             if (attached) owner.nativeGui()->show(owner.nativePlugin());
         }
@@ -397,11 +436,33 @@ private:
         }
     }
     ClapProcessor& owner;
+#if JUCE_WINDOWS
     juce::HWNDComponent container;
+#else
+    juce::NSViewComponent container;
+#endif
     std::unique_ptr<juce::GenericAudioProcessorEditor> fallback;
     bool created = false, attached = false;
+#if JUCE_WINDOWS
     double scale=0.0;
+#else
+    static constexpr double scale=1.0;
+#endif
 };
+#endif
 }
-bool ClapProcessor::hasEditor() const { return gui && gui->is_api_supported(plugin, CLAP_WINDOW_API_WIN32, false); }
-juce::AudioProcessorEditor* ClapProcessor::createEditor() { return hasEditor() ? static_cast<juce::AudioProcessorEditor*>(new ClapEditor(*this)) : nullptr; }
+bool ClapProcessor::hasEditor() const
+{
+#if JUCE_WINDOWS || JUCE_MAC
+    return gui && gui->is_api_supported(plugin,editorApi,false);
+#else
+    return false;
+#endif
+}
+juce::AudioProcessorEditor* ClapProcessor::createEditor()
+{
+#if JUCE_WINDOWS || JUCE_MAC
+    if(hasEditor())return new ClapEditor(*this);
+#endif
+    return nullptr;
+}

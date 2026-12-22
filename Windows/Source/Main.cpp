@@ -1,5 +1,8 @@
 #include "MainComponent.h"
 #include "AdventureAssets.h"
+#if JUCE_MAC
+#import <AVFoundation/AVFoundation.h>
+#endif
 
 class CompanionApplication final : public juce::JUCEApplication
 {
@@ -7,11 +10,29 @@ public:
     const juce::String getApplicationName() override { return "Digitakt Companion"; }
     const juce::String getApplicationVersion() override { return DTX_APP_VERSION; }
     bool moreThanOneInstanceAllowed() override { return false; }
-    void initialise(const juce::String&) override { window = std::make_unique<Window>(getApplicationName()); }
+    void initialise(const juce::String&) override
+    {
+#if JUCE_MAC
+        if([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]==AVAuthorizationStatusNotDetermined)
+        {
+            [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL)
+            {
+                juce::MessageManager::callAsync([]
+                {
+                    if(auto* app=static_cast<CompanionApplication*>(juce::JUCEApplication::getInstance()))
+                        app->openWindow();
+                });
+            }];
+            return;
+        }
+#endif
+        openWindow();
+    }
     void shutdown() override { window.reset(); }
     void systemRequestedQuit() override { quit(); }
     void anotherInstanceStarted(const juce::String&) override {}
 private:
+    void openWindow(){window=std::make_unique<Window>(getApplicationName());}
     class Window final : public juce::DocumentWindow
     {
     public:
