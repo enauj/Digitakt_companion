@@ -189,7 +189,8 @@ void ClapProcessor::activate()
     deactivate(); configurePorts();
     active = plugin->activate(plugin, rate, 1, (uint32_t)maxBlock);
     if (!active) throw std::runtime_error("CLAP activation failed");
-    if (auto* latency = static_cast<const clap_plugin_latency_t*>(plugin->get_extension(plugin, CLAP_EXT_LATENCY))) setLatencySamples((int)latency->get(plugin));
+    const auto* latency=static_cast<const clap_plugin_latency_t*>(plugin->get_extension(plugin,CLAP_EXT_LATENCY));
+    setLatencySamples(latency?(int)juce::jmin(latency->get(plugin),(uint32_t)INT_MAX):0);
 }
 void ClapProcessor::deactivate()
 {
@@ -279,6 +280,8 @@ bool CLAP_ABI ClapProcessor::outputEvent(const clap_output_events_t* e, const cl
 }
 const void* CLAP_ABI ClapProcessor::extension(const clap_host_t*, const char* id)
 {
+    // CLAP changes latency during activation. activate() reads it when complete.
+    static const clap_host_latency_t latency {[](const clap_host_t*) {}};
     static const clap_host_thread_check_t threads {
         [](const clap_host_t*) { return juce::MessageManager::getInstance()->isThisTheMessageThread(); },
         [](const clap_host_t*) { return clapAudioThread; }};
@@ -292,6 +295,7 @@ const void* CLAP_ABI ClapProcessor::extension(const clap_host_t*, const char* id
     if (std::strcmp(id, CLAP_EXT_THREAD_CHECK) == 0) return &threads;
     if (std::strcmp(id, CLAP_EXT_PARAMS) == 0) return &parameters;
     if (std::strcmp(id, CLAP_EXT_GUI) == 0) return &guiHost;
+    if (std::strcmp(id, CLAP_EXT_LATENCY) == 0) return &latency;
     return nullptr;
 }
 void CLAP_ABI ClapProcessor::restart(const clap_host_t* h) { static_cast<ClapProcessor*>(h->host_data)->restartPending.store(true); }

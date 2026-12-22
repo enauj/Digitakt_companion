@@ -35,14 +35,29 @@ std::vector<HostedDescriptor> PluginRack::discover(const juce::File& file)
     }
     return result;
 }
-void PluginRack::Slot::prepare(double rate, int frames)
+PluginRack::Latency::Latency(std::shared_ptr<juce::AudioProcessor> processor):plugin(std::move(processor))
+{
+    samples.store(juce::jlimit(0,maximumDelay,plugin->getLatencySamples()));
+    plugin->addListener(this);
+}
+PluginRack::Latency::~Latency(){plugin->removeListener(this);}
+void PluginRack::Latency::audioProcessorChanged(juce::AudioProcessor* processor,const ChangeDetails& details)
+{
+    if(details.latencyChanged)samples.store(juce::jlimit(0,maximumDelay,processor->getLatencySamples()));
+}
+void PluginRack::Slot::prepare(double rate, int frames,bool insert)
 {
     if (!plugin) return;
     plugin->setRateAndBufferSizeDetails(rate, frames);
     plugin->prepareToPlay(rate, frames);
-    dry.setSize(2, frames);
-    delaySamples = juce::jlimit(0, 192000, plugin->getLatencySamples());
-    delay.setSize(2, juce::jmax(1, delaySamples)); delay.clear(); delayPosition = 0;
+    if(!latency)latency=std::make_unique<Latency>(plugin);
+    if(insert)
+    {
+        dry.setSize(2,frames);
+        delay.setSize(2,maximumDelay+1);
+        delay.clear();
+    }
+    delayPosition=delayHistory=0;
 }
 juce::String PluginRack::load(int slot, const HostedDescriptor& description, const juce::MemoryBlock* saved)
 {
@@ -69,7 +84,7 @@ juce::String PluginRack::load(int slot, const HostedDescriptor& description, con
         if (slot > 0 && (description.instrument || plugin->getTotalNumInputChannels() == 0)) return "Choose an audio effect for FX slots";
         if (slot == 0 && !description.instrument && plugin->getTotalNumInputChannels() > 0) return "Choose an instrument for the source slot";
         if (saved && saved->getSize() > 0) plugin->setStateInformation(saved->getData(), (int)saved->getSize());
-        Slot next; next.plugin = std::move(plugin); next.descriptor = description; next.prepare(sampleRate, blockSize);
+        Slot next; next.plugin = std::move(plugin); next.descriptor = description; next.prepare(sampleRate,blockSize,slot>0);
         if(slot>0&&!saved)
         {
             auto ids=juce::JSON::parse(fxDefaultFile(description));
@@ -104,7 +119,7 @@ void PluginRack::prepare(double rate, int frames)
 {
     const juce::ScopedLock lock(mutex);
     sampleRate = rate; blockSize = juce::jmax(32, frames);
-    for (auto& s : slots) s.prepare(rate, blockSize);
+    for(size_t i=0;i<slots.size();++i)slots[i].prepare(rate,blockSize,i>0);
 }
 void PluginRack::release()
 {
@@ -120,12 +135,13 @@ void PluginRack::process(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& mid
 {
     const juce::CriticalSection::ScopedTryLockType lock(mutex);
     if(processedLatency)*processedLatency=0;
-    if (!lock.isLocked()) { if(!processedLatency)buffer.clear(); return; }
+    if (!lock.isLocked()) { if(!processedLatency||hostedSource)buffer.clear(); return; }
     if (hostedSource)
     {
         buffer.clear();
         if (auto& p = slots[0].plugin)
         {
+            if(processedLatency)*processedLatency=slots[0].latency->samples.load();
             std::array<juce::AudioProcessorParameter*,8> changed {};
             std::array<float,8> base {};
             if(source)for(int k=0;k<source->count;++k)
@@ -147,21 +163,25 @@ void PluginRack::process(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& mid
     for (int i = 1; i < inserts::slots; ++i)
     {
         auto& s = slots[(size_t)i];
-        if (!s.plugin || mix[inserts::bypass(i)] > .5f || buffer.getNumSamples() > s.dry.getNumSamples()) continue;
-        if(processedLatency)*processedLatency+=juce::jmax(0,s.plugin->getLatencySamples());
+        if(!s.plugin)continue;
+        if(mix[inserts::bypass(i)]>.5f||buffer.getNumSamples()>s.dry.getNumSamples())
+        {
+            s.delayHistory=0;
+            continue;
+        }
+        const int delaySamples=s.latency->samples.load();
+        if(processedLatency)*processedLatency=juce::jmin(maximumDelay,*processedLatency+delaySamples);
+        const int capacity=s.delay.getNumSamples();
         for (int frame = 0; frame < buffer.getNumSamples(); ++frame)
         {
+            const int read=(s.delayPosition+capacity-delaySamples)%capacity;
             for (int c = 0; c < 2; ++c)
             {
-                auto value = buffer.getSample(c, frame);
-                if (s.delaySamples > 0)
-                {
-                    auto delayed = s.delay.getSample(c, s.delayPosition);
-                    s.delay.setSample(c, s.delayPosition, value); value = delayed;
-                }
-                s.dry.setSample(c, frame, value);
+                s.delay.setSample(c,s.delayPosition,buffer.getSample(c,frame));
+                s.dry.setSample(c,frame,s.delayHistory>=delaySamples?s.delay.getSample(c,read):0.f);
             }
-            if (s.delaySamples > 0) s.delayPosition = (s.delayPosition + 1) % s.delaySamples;
+            if(s.delayHistory<maximumDelay)++s.delayHistory;
+            if(++s.delayPosition==capacity)s.delayPosition=0;
         }
         // Temporarily apply MSEG offsets to the same four parameters shown on each
         // FX row. Restore the base without emitting automation/gesture notifications.
@@ -242,12 +262,6 @@ int PluginRack::parameterIndex(int slot, const juce::String& id) const
     auto p = instance(slot); if (!p) return -1;
     for (int i = 0; i < p->getParameters().size(); ++i) if (parameterID(slot, i) == id) return i;
     return -1;
-}
-int PluginRack::latency(bool hostedSource, const Mix& mix) const
-{
-    const juce::ScopedLock lock(mutex); int result = 0;
-    for (int i = hostedSource ? 0 : 1; i < inserts::slots; ++i) if (slots[(size_t)i].plugin && (i == 0 || mix[inserts::bypass(i)] <= .5f)) result += slots[(size_t)i].plugin->getLatencySamples();
-    return result;
 }
 juce::var PluginRack::save() const
 {

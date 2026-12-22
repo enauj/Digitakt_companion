@@ -21,16 +21,29 @@ struct Gain
 {
     clap_plugin_t plugin {};
     std::atomic<double> gain {.5};
-    float delay[2][latency>0?latency:1]{};
+    float delay[2][latency>0?latency*2:1]{};
+    unsigned activeDelay=latency,nextDelay=latency;
+    const clap_host_t* host=nullptr;
     unsigned cursor=0;
     HWND window=nullptr;
     uint32_t width=320,height=200;
-    Gain()
+    explicit Gain(const clap_host_t* owner):host(owner)
     {
         plugin.desc=&descriptor;plugin.plugin_data=this;
         plugin.init=[](const clap_plugin_t*){return true;};
         plugin.destroy=[](const clap_plugin_t* p){delete static_cast<Gain*>(p->plugin_data);};
-        plugin.activate=[](const clap_plugin_t*,double,uint32_t,uint32_t){return true;};
+        plugin.activate=[](const clap_plugin_t* p,double,uint32_t,uint32_t){
+            auto& self=*static_cast<Gain*>(p->plugin_data);
+            if(self.activeDelay!=self.nextDelay)
+            {
+                self.activeDelay=self.nextDelay;
+                std::memset(self.delay,0,sizeof(self.delay));
+                self.cursor=0;
+                if(auto* extension=static_cast<const clap_host_latency_t*>(self.host->get_extension(self.host,CLAP_EXT_LATENCY)))
+                    extension->changed(self.host);
+            }
+            return true;
+        };
         plugin.deactivate=[](const clap_plugin_t*){};plugin.start_processing=[](const clap_plugin_t*){return true;};plugin.stop_processing=[](const clap_plugin_t*){};plugin.reset=[](const clap_plugin_t* p){auto& self=*static_cast<Gain*>(p->plugin_data);std::memset(self.delay,0,sizeof(self.delay));self.cursor=0;};
         plugin.process=[](const clap_plugin_t* p,const clap_process_t* block)->clap_process_status {
             auto& self=*static_cast<Gain*>(p->plugin_data);
@@ -45,7 +58,7 @@ struct Gain
                 for(uint32_t c=0;c<2;++c)
                 {
                     float sample=block->audio_inputs[0].data32[c][frame];
-                    if constexpr(latency>0)
+                    if(self.activeDelay>0)
                     {
                         const float delayed=self.delay[c][self.cursor];
                         self.delay[c][self.cursor]=sample;
@@ -53,7 +66,7 @@ struct Gain
                     }
                     block->audio_outputs[0].data32[c][frame]=sample*(float)self.gain.load();
                 }
-                if constexpr(latency>0)self.cursor=(self.cursor+1)%(latency>0?latency:1);
+                if(self.activeDelay>0)self.cursor=(self.cursor+1)%self.activeDelay;
             }
             return CLAP_PROCESS_CONTINUE;
         };
@@ -88,7 +101,15 @@ struct Gain
             static const clap_plugin_state_t state {
                 [](const clap_plugin_t* p,const clap_ostream_t* out){double v=static_cast<Gain*>(p->plugin_data)->gain.load();return out->write(out,&v,sizeof(v))==sizeof(v);},
                 [](const clap_plugin_t* p,const clap_istream_t* in){double v=0;if(in->read(in,&v,sizeof(v))!=sizeof(v)||!std::isfinite(v))return false;static_cast<Gain*>(p->plugin_data)->gain.store(v);return true;}};
-            static const clap_plugin_latency_t pluginLatency {[](const clap_plugin_t*)->uint32_t{return latency;}};
+            static const clap_plugin_latency_t pluginLatency {[](const clap_plugin_t* p)->uint32_t{return static_cast<Gain*>(p->plugin_data)->activeDelay;}};
+            using ChangeDelay=void(*)(const clap_plugin_t*,unsigned);
+            static const ChangeDelay changeDelay=[](const clap_plugin_t* p,unsigned samples)
+            {
+                auto& self=*static_cast<Gain*>(p->plugin_data);
+                self.nextDelay=samples<=latency*2?samples:latency;
+                self.host->request_restart(self.host);
+            };
+            if(latency>0&&std::strcmp(id,"org.dtx.test.change-latency")==0)return &changeDelay;
             if(latency>0&&std::strcmp(id,CLAP_EXT_LATENCY)==0)return &pluginLatency;
             if(std::strcmp(id,CLAP_EXT_AUDIO_PORTS)==0)return &ports;
             if(std::strcmp(id,CLAP_EXT_PARAMS)==0)return &params;
@@ -101,7 +122,7 @@ struct Gain
 const clap_plugin_factory_t factory {
     [](const clap_plugin_factory_t*)->uint32_t{return 1;},
     [](const clap_plugin_factory_t*,uint32_t i)->const clap_plugin_descriptor_t*{return i==0?&descriptor:nullptr;},
-    [](const clap_plugin_factory_t*,const clap_host_t*,const char* id)->const clap_plugin_t*{if(std::strcmp(id,descriptor.id)!=0)return nullptr;auto* self=new(std::nothrow) Gain;return self?&self->plugin:nullptr;}};
+    [](const clap_plugin_factory_t*,const clap_host_t* host,const char* id)->const clap_plugin_t*{if(std::strcmp(id,descriptor.id)!=0)return nullptr;auto* self=new(std::nothrow) Gain(host);return self?&self->plugin:nullptr;}};
 }
 extern "C" __declspec(dllexport) const clap_plugin_entry_t clap_entry {
     CLAP_VERSION,[](const char*){return true;},[](){},[](const char* id)->const void*{return std::strcmp(id,CLAP_PLUGIN_FACTORY_ID)==0?&factory:nullptr;}};

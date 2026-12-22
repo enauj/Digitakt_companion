@@ -23,7 +23,7 @@ CompanionProcessor::CompanionProcessor():AudioProcessor(BusesProperties().withIn
         float defaults[]={2.f/3.f,1,1,1,.5f,0,0};
         for(int i=0;i<7;++i){auto* p=new juce::AudioParameterFloat(juce::ParameterID(prefix+mixIds[i],1),name+mixNames[i],juce::NormalisableRange<float>(0,1),defaults[i]);trackMix[n][(size_t)i]=p;addParameter(p);}
         channels[n]=new juce::AudioParameterFloat(juce::ParameterID(prefix+"midi.channel",1),name+"MIDI channel",juce::NormalisableRange<float>(0,1),t/15.f);addParameter(channels[n]);
-        trackPanic[n].store(false);pluginSources[n].store(false);trackPeaks[n].store(0);trackLatency[n].store(0);routed[n].ensureSize(65536);
+        trackPanic[n].store(false);pluginSources[n].store(false);trackPeaks[n].store(0);routed[n].ensureSize(65536);
         for(int i=0;i<8;++i){macroSlot[n][(size_t)i].store(0);macroIndex[n][(size_t)i].store(i);}
     }
     for(int i=0;i<8;++i){cc[(size_t)i].store(20+i);trackPages[(size_t)i].store(0);}
@@ -42,19 +42,20 @@ CompanionProcessor::CompanionProcessor():AudioProcessor(BusesProperties().withIn
         addParameter(decay);
     }
     for(int i=0;i<2;++i)monitorInputs[(size_t)i].store(i);for(int i=0;i<64;++i)physicalToActive[(size_t)i].store(i);
-    modulation2.channel.store(14);modulation2.midiCC.store(21);clockOutput.ensureSize(4096);curveOutput.ensureSize(4096);returnMidi.ensureSize(4096);for(auto& m:curveRecord)m.ensureSize(4096);
+    modulation2.channel.store(14);modulation2.midiCC.store(21);clockOutput.ensureSize(4096);curveOutput.ensureSize(4096);returnMidi.ensureSize(4096);calibrationNoteOff.ensureSize(64);for(auto& m:curveRecord)m.ensureSize(4096);
     sound=trackSound[0];engineParameter=engines[0];for(int i=0;i<7;++i)mix[(size_t)i]=trackMix[0][(size_t)i];mix[7]=channels[0];
 }
 CompanionProcessor::~CompanionProcessor(){recorder.stop();for(auto s:synths)synth_destroy(s);}
 void CompanionProcessor::prepareToPlay(double r,int frames)
 {
+    cancelReturnCalibration();
     activityMeters.reset();inputMeters.reset();autoRouting={};
     recorder.stop();rate=r;availableInputs.store(getTotalNumInputChannels());deviceAudio.setSize(juce::jmax(2,getTotalNumInputChannels()),juce::jmax(32,frames));masterSmooth.reset(r,.01);masterSmooth.setCurrentAndTargetValue(masterLevel->get());untilCurveCC=0;lastCurveValue={{-1,-1}};wasRecording=false;sampleCounter=0;transport.reset();inputAudio.setSize(2,juce::jmax(32,frames));inputDelay.setSize(2,maximumDelay+1);inputDelay.clear();inputDelayPosition=0;
     for(int t=0;t<4;++t){auto n=(size_t)t;synth_all_sounds_off(synths[n]);lastEngines[n]=-1;audio[n].setSize(2,juce::jmax(32,frames));alignment[n].setSize(2,maximumDelay+1);alignment[n].clear();delayPosition[n]=0;previousTrackSample[n]={};partCorrection[n]={};partRampRemaining[n]=0;partTransition[n]=false;if(hostingEnabled)synthRacks[n].prepare(r,frames);}
     if(hostingEnabled)returnRack.prepare(r,frames);
-    modulation.restart();modulation2.restart();updateLatency();audioPrepared.store(true);
+    modulation.restart();modulation2.restart();audioPrepared.store(true);
 }
-void CompanionProcessor::releaseResources(){audioPrepared.store(false);activityMeters.reset();inputMeters.reset();recorder.stop();if(hostingEnabled){for(auto& r:synthRacks)r.release();returnRack.release();}}
+void CompanionProcessor::releaseResources(){audioPrepared.store(false);cancelReturnCalibration();activityMeters.reset();inputMeters.reset();recorder.stop();if(hostingEnabled){for(auto& r:synthRacks)r.release();returnRack.release();}}
 juce::String CompanionProcessor::trackName(int t) const
 {
     if(t==4)return "MOD CURVE 1";if(t==5)return "MOD CURVE 2";if(t==6)return "DT FX CTRL";if(t==7)return "MIX / REC";
@@ -72,7 +73,7 @@ void CompanionProcessor::setTrackEngine(int t,int e)
     if(engine(t)==e)return;
     int old=engines[(size_t)t]->getIndex();
     for(auto* mod:{&modulation,&modulation2})for(int r=0;r<8;++r){int dest=mod->destination[(size_t)r].load();if(mod->targetTrack[(size_t)r].load()==t&&old<3&&e<3){int from=companion::parameterIndex(old,0,0);if(dest>=from&&dest<from+8)mod->destination[(size_t)r].store(companion::parameterIndex(e,0,dest-from));}}
-    pluginSources[(size_t)t].store(e==3);if(e<3)engines[(size_t)t]->setValueNotifyingHost(engines[(size_t)t]->convertTo0to1(e));trackPages[(size_t)t].store(0);if(track()==t)page.store(0);trackPanic[(size_t)t].store(true);updateLatency();
+    pluginSources[(size_t)t].store(e==3);if(e<3)engines[(size_t)t]->setValueNotifyingHost(engines[(size_t)t]->convertTo0to1(e));trackPages[(size_t)t].store(0);if(track()==t)page.store(0);trackPanic[(size_t)t].store(true);
 }
 void CompanionProcessor::setTrackChannel(int t,int c){if(!juce::isPositiveAndBelow(t,4))return;channels[(size_t)t]->setValueNotifyingHost((juce::jlimit(1,16,c)-1)/15.f);trackPanic[(size_t)t].store(true);}
 void CompanionProcessor::setCC(int slot,int v)
@@ -97,7 +98,6 @@ void CompanionProcessor::setFxBypass(int s,bool b)
     if(s<1||s>inserts::count)return;
     if(s<=2)trackMix[soundTrack()][inserts::bypass(s)]->setValueNotifyingHost(b?1.f:0.f);
     else extraMix[soundTrack()][s-3].bypass.store(b?1.f:0.f);
-    updateLatency();
 }
 void CompanionProcessor::setFxWet(int s,float v)
 {
@@ -230,9 +230,9 @@ juce::String CompanionProcessor::loadPlugin(int slot,const HostedDescriptor& d,i
 {
     if(!hostingEnabled)return "Plugin hosting is available in the standalone app";if(t<0)t=soundTrack();if(t!=returnFxTrack&&!juce::isPositiveAndBelow(t,4))return "Choose a sound track or DT Return FX";
     if(t==returnFxTrack&&slot==0)return "Choose an effect insert slot";
-    auto error=rackForTrack(t).load(slot,d);if(error.isEmpty()&&slot==0){resetMacros(t);setTrackEngine(t,3);}updateLatency();return error;
+    auto error=rackForTrack(t).load(slot,d);if(error.isEmpty()&&slot==0){resetMacros(t);setTrackEngine(t,3);}return error;
 }
-void CompanionProcessor::removePlugin(int s,int t){if(t<0)t=soundTrack();rackForTrack(t).remove(s);updateLatency();}
+void CompanionProcessor::removePlugin(int s,int t){if(t<0)t=soundTrack();rackForTrack(t).remove(s);}
 PluginRack::Mix CompanionProcessor::returnFxMix() const
 {
     PluginRack::Mix mix {};
@@ -251,10 +251,6 @@ void CompanionProcessor::setReturnFxBypass(int slot,bool bypass)
     if(slot<1||slot>=inserts::slots)return;
     const juce::ScopedLock lock(getCallbackLock());
     returnBypassed[(size_t)(slot-1)].store(bypass);
-}
-void CompanionProcessor::updateLatency()
-{
-    int maximum=0;for(int t=0;t<4;++t){int latency=hostingEnabled?juce::jlimit(0,maximumDelay,rackForTrack(t).latency(isPluginTrack(t),mixValues(t))):0;trackLatency[(size_t)t].store(latency);maximum=juce::jmax(maximum,latency);}maximumLatency.store(maximum);setLatencySamples(maximum);
 }
 void CompanionProcessor::processBlock(juce::AudioBuffer<float>& buffer,juce::MidiBuffer& midi)
 {
@@ -280,6 +276,16 @@ void CompanionProcessor::processBlock(juce::AudioBuffer<float>& buffer,juce::Mid
         if(relay&&companion::isSync(message))clockOutput.addEvent(message,at);
         if(hostingEnabled&&transport.input(message,blockStamp+at,rate)){modulation.transportStart();modulation2.transportStart();}if(message.isProgramChange())parts->program(message.getChannel(),message.getProgramChangeNumber(),hostingEnabled?transport.beat.load():beats.load());}
     if(hostingEnabled){bpm.store(transport.bpm.load());beats.store(transport.beat.load());playing.store(transport.running.load());clockActive.store(transport.available.load());}
+    if(returnCalibration.state==CalibrationState::measuring||returnCalibration.state==CalibrationState::ready)
+        if(playing.load()||recorder.pendingFinalization()||!hardware.outputReady.load()
+           ||monitorInputs[0].load()!=calibrationInputs[0]||monitorInputs[1].load()!=calibrationInputs[1])
+            returnCalibration.cancel(calibrationNoteOff);
+    if(!calibrationNoteOff.isEmpty())
+    {
+        curveOutput.addEvents(calibrationNoteOff,0,count,0);
+        calibrationNoteOff.clear();
+    }
+    returnCalibration.process(inputAudio,count,curveOutput);
     if(!isNonRealtime())recorder.followTransport(playing.load());
     processParts();bool allPanic=panic.exchange(false);
     if(adventureTracking)adventure.part=parts->current.load();
@@ -382,7 +388,7 @@ void CompanionProcessor::processBlock(juce::AudioBuffer<float>& buffer,juce::Mid
         }
     }
     if(hostingEnabled){bpm.store(transport.bpm.load());beats.store(transport.beat.load());playing.store(transport.running.load());clockActive.store(transport.available.load());}
-    modulation.advance(count,rate,beats.load(),playing.load(),clockActive.load(),bpm.load());modulation2.advance(count,rate,beats.load(),playing.load(),clockActive.load(),bpm.load());int latency=maximumLatency.load();
+    modulation.advance(count,rate,beats.load(),playing.load(),clockActive.load(),bpm.load());modulation2.advance(count,rate,beats.load(),playing.load(),clockActive.load(),bpm.load());
     const bool returnEnabled=hostingEnabled&&monitorEnabled.load();
     int returnLatency=0;
     if(returnEnabled&&(returnRack.loaded(1)||returnRack.loaded(2)||returnRack.loaded(3)||returnRack.loaded(4)))
@@ -391,13 +397,14 @@ void CompanionProcessor::processBlock(juce::AudioBuffer<float>& buffer,juce::Mid
         returnMidi.clear();
         returnRack.process(returnBlock,returnMidi,false,returnFxMix(),&localTransport,{},nullptr,nullptr,false,&returnLatency);
         returnLatency=juce::jlimit(0,maximumDelay,returnLatency);
-        latency=juce::jmax(latency,returnLatency);
     }
     bool recording=recorder.isRecording()&&(!isNonRealtime()||!recorder.isFollowingTransport());if(recording&&(!wasRecording||recorder.samples()==0))untilCurveCC=0;wasRecording=recording;
     int interval=juce::jmax(1,juce::roundToInt(rate/50));
     for(int at=untilCurveCC;at<count;at+=interval){for(int k=0;k<2;++k){auto& mod=k==0?modulation:modulation2;int value=mod.midiValue(),cc=mod.midiCC.load(),ch=mod.midiChannel.load();auto message=juce::MidiMessage::controllerEvent(ch,cc,value);curveRecord[(size_t)k].addEvent(message,at);bool changed=value!=lastCurveValue[(size_t)k]||cc!=lastCurveCC[(size_t)k]||ch!=lastCurveChannel[(size_t)k]||mod.midiEnabled.load()!=lastCurveEnabled[(size_t)k];if(mod.midiEnabled.load()&&changed)curveOutput.addEvent(message,at);lastCurveValue[(size_t)k]=value;lastCurveCC[(size_t)k]=cc;lastCurveChannel[(size_t)k]=ch;lastCurveEnabled[(size_t)k]=mod.midiEnabled.load();}}
     untilCurveCC=(untilCurveCC-count)%interval;if(untilCurveCC<0)untilCurveCC+=interval;
     float overall=0;
+    std::array<int,4> trackLatency {};
+    std::array<std::array<bool,2>,4> trackCurveActivity {};
     for(int t=0;t<4;++t)
     {
         auto n=(size_t)t;auto& signal=audio[n];auto* left=signal.getWritePointer(0);auto* right=signal.getWritePointer(1);auto* synth=synths[n];
@@ -441,9 +448,35 @@ void CompanionProcessor::processBlock(juce::AudioBuffer<float>& buffer,juce::Mid
         copyInserts(offsets,fxOffsets);
         PluginRack::ModulationActivity fxActivity;
         if(adventureTracking)for(int k=0;k<2;++k)copyInserts(contributions[k],fxActivity.offsets[k]);
-        if(hostingEnabled)synthRacks[n].process(view,routed[n],isPluginTrack(t),mixValues(t),&localTransport,fxOffsets,adventureTracking?&fxActivity:nullptr,&source,hostedSourceMuted[n].load());else view.applyGain(trackMix[n][3]->get());
+        if(hostingEnabled)synthRacks[n].process(view,routed[n],isPluginTrack(t),mixValues(t),&localTransport,fxOffsets,adventureTracking?&fxActivity:nullptr,&source,hostedSourceMuted[n].load(),&trackLatency[n]);else view.applyGain(trackMix[n][3]->get());
+        if(adventureTracking)
+        {
+            int e=engine(t);adventure.engines[n]=e;
+            for(int k=0;k<2;++k)
+            {
+                auto& mod=k==0?modulation:modulation2;if(!mod.enabled.load())continue;
+                const auto& own=contributions[(size_t)k];
+                auto& affected=trackCurveActivity[n][k];
+                affected=fxActivity.affected[(size_t)k];
+                if(e<3)for(int d=0;d<40;++d)if((d>=8&&d<24)||(d>=companion::parameterIndex(e,0,0)&&d<companion::parameterIndex(e,0,0)+8))
+                {float base=trackSound[n][(size_t)d]->get(),all=offsets[(size_t)d];if(std::abs(juce::jlimit(0.f,1.f,base+all)-juce::jlimit(0.f,1.f,base+all-own[(size_t)d]))>1.f/127)affected=true;}
+                if(e<3){float base=filterStages[n]->getIndex()/3.f,all=offsets[48];if(juce::roundToInt(juce::jlimit(0.f,1.f,base+all)*3)!=juce::roundToInt(juce::jlimit(0.f,1.f,base+all-own[48])*3))affected=true;}
+                if(e==0&&mono[n]->get()){float base=glide[n]->get(),all=offsets[49];if(std::abs(juce::jlimit(0.f,1.f,base+all)-juce::jlimit(0.f,1.f,base+all-own[49]))>1.f/127)affected=true;}
+            }
+        }
+    }
+    // Include the measured relative delay before choosing the common target.
+    // A positive value means the hardware path arrives later.
+    const int offset=hostingEnabled?juce::roundToInt(alignmentMs.load()*rate/1000):0;
+    const int returnPath=returnLatency+offset;
+    const int engineLatency=*std::max_element(trackLatency.begin(),trackLatency.end());
+    const int latency=returnEnabled?juce::jmax(engineLatency,returnPath):engineLatency+juce::jmax(0,offset);
+    for(int t=0;t<4;++t)
+    {
+        const auto n=(size_t)t;
+        auto& view=audio[n];
         int transitionSamples=juce::jmax(1,juce::roundToInt(rate*.004));if(partTransition[n]){for(int c=0;c<2;++c){float first=view.getSample(c,0);partCorrection[n][(size_t)c]=previousTrackSample[n][(size_t)c]-(std::isfinite(first)?first:0);}partRampRemaining[n]=transitionSamples;partTransition[n]=false;}
-        float maximum=0;int delay=juce::jlimit(0,maximumDelay,latency-trackLatency[n].load()+(hostingEnabled?juce::roundToInt(juce::jmax(0.f,alignmentMs.load())*rate/1000):0));auto& ring=alignment[n];
+        float maximum=0;int delay=juce::jlimit(0,maximumDelay,latency-trackLatency[n]);auto& ring=alignment[n];
         for(int i=0;i<count;++i)
         {
             int read=(delayPosition[n]+maximumDelay+1-delay)%(maximumDelay+1);
@@ -454,22 +487,14 @@ void CompanionProcessor::processBlock(juce::AudioBuffer<float>& buffer,juce::Mid
         trackPeaks[n].store(maximum);activityMeters.publish(t,maximum,count/juce::jmax(1.,rate));
         if(adventureTracking)
         {
-            int e=engine(t);adventure.engines[n]=e;adventure.active[n]=maximum>.00003f;
+            adventure.active[n]=maximum>.00003f;
             if(adventure.active[n])for(int k=0;k<2;++k)
-            {
-                auto& mod=k==0?modulation:modulation2;if(!mod.enabled.load())continue;
-                const auto& own=contributions[(size_t)k];
-                if(fxActivity.affected[(size_t)k])adventure.curves[(size_t)k]=true;
-                if(e<3)for(int d=0;d<40;++d)if((d>=8&&d<24)||(d>=companion::parameterIndex(e,0,0)&&d<companion::parameterIndex(e,0,0)+8))
-                {float base=trackSound[n][(size_t)d]->get(),all=offsets[(size_t)d];if(std::abs(juce::jlimit(0.f,1.f,base+all)-juce::jlimit(0.f,1.f,base+all-own[(size_t)d]))>1.f/127)adventure.curves[(size_t)k]=true;}
-                if(e<3){float base=filterStages[n]->getIndex()/3.f,all=offsets[48];if(juce::roundToInt(juce::jlimit(0.f,1.f,base+all)*3)!=juce::roundToInt(juce::jlimit(0.f,1.f,base+all-own[48])*3))adventure.curves[(size_t)k]=true;}
-                if(e==0&&mono[n]->get()){float base=glide[n]->get(),all=offsets[49];if(std::abs(juce::jlimit(0.f,1.f,base+all)-juce::jlimit(0.f,1.f,base+all-own[49]))>1.f/127)adventure.curves[(size_t)k]=true;}
-            }
+                adventure.curves[(size_t)k]=adventure.curves[(size_t)k]||trackCurveActivity[n][k];
         }
     }
     if(hostingEnabled)
     {
-        int delay=juce::jlimit(0,maximumDelay,latency-returnLatency+juce::roundToInt(juce::jmax(0.f,-alignmentMs.load())*rate/1000));float inputPeak=0;
+        int delay=juce::jlimit(0,maximumDelay,latency-returnPath);float inputPeak=0;
         for(int i=0;i<count;++i){int read=(inputDelayPosition+maximumDelay+1-delay)%(maximumDelay+1);for(int c=0;c<2;++c){float v=inputAudio.getSample(c,i);inputDelay.setSample(c,inputDelayPosition,std::isfinite(v)?v:0);float out=inputDelay.getSample(c,read)*monitorGain.load();inputPeak=juce::jmax(inputPeak,std::abs(out));if(returnEnabled)buffer.addSample(c,i,out);}inputDelayPosition=(inputDelayPosition+1)%(maximumDelay+1);}monitorPeak.store(inputPeak);
         if(sendMidiBlock)
         {
@@ -487,6 +512,7 @@ void CompanionProcessor::processBlock(juce::AudioBuffer<float>& buffer,juce::Mid
 }
 juce::Result CompanionProcessor::startRecording(const juce::File& folder,bool followTransport)
 {
+    cancelReturnCalibration();
     if(!audioPrepared.load())return juce::Result::fail("Start the audio device before recording");
     if(!isNonRealtime())ensureAdventures();
     auto device=recorderDevice();if(!hostingEnabled)device.connected=false;recorderRouting.bindLegacy(device);return recorder.start(folder,rate,recorderRouting.snapshot(),device,followTransport);
@@ -497,9 +523,55 @@ std::shared_ptr<copperwild::Service> CompanionProcessor::ensureAdventures()
 }
 void CompanionProcessor::setRecorderDevice(const RecorderDevice& device)
 {
+    cancelReturnCalibration();
     recorder.stop();{const juce::ScopedLock lock(deviceMutex);deviceInfo=device;}
     for(int i=0;i<64;++i)physicalToActive[(size_t)i].store(device.activeInput(i));
     if(device.connected){recorderRouting.bindLegacy(device);if(legacyMonitorInputs.exchange(false))for(auto& input:monitorInputs)input.store(device.physicalInput(input.load()));}
+}
+CompanionProcessor::CalibrationStatus CompanionProcessor::returnCalibrationStatus() const
+{
+    const juce::ScopedLock lock(getCallbackLock());
+    return {returnCalibration.state,returnCalibration.count,returnCalibration.result};
+}
+juce::Result CompanionProcessor::startReturnCalibration(int midiChannel,int midiNote)
+{
+    const juce::ScopedLock lock(getCallbackLock());
+    if(!hostingEnabled||!audioPrepared.load())return juce::Result::fail("Start the audio device first.");
+    if(!hardware.outputReady.load())return juce::Result::fail("Select the Digitakt under MIDI I/O → MIDI Out.");
+    if(playing.load()||recorder.pendingFinalization())return juce::Result::fail("Stop transport and recording first.");
+    if(midiChannel<1||midiChannel>16||!juce::isPositiveAndBelow(midiNote,128))
+        return juce::Result::fail("Choose a valid MIDI channel and note.");
+    for(size_t side=0;side<2;++side)calibrationInputs[side]=monitorInputs[side].load();
+    const auto device=recorderDevice();
+    auto active=[&](int physical){const int index=device.activeInput(physical);return physical>=0&&physical<64&&index>=0&&index<availableInputs.load();};
+    if(!active(calibrationInputs[0])||!active(calibrationInputs[1]))
+        return juce::Result::fail("Enable the two selected return inputs in Audio.");
+    returnCalibration.cancel(calibrationNoteOff);
+    returnCalibration.start(rate,midiChannel,midiNote);
+    return juce::Result::ok();
+}
+bool CompanionProcessor::applyReturnCalibration()
+{
+    const juce::ScopedLock lock(getCallbackLock());
+    if(returnCalibration.state!=CalibrationState::ready||monitorInputs[0].load()!=calibrationInputs[0]
+       ||monitorInputs[1].load()!=calibrationInputs[1])return false;
+    alignmentMs.store(returnCalibration.result);
+    returnCalibration.cancel(calibrationNoteOff);
+    return true;
+}
+void CompanionProcessor::cancelReturnCalibration()
+{
+    const juce::ScopedLock lock(getCallbackLock());
+    returnCalibration.cancel(calibrationNoteOff);
+}
+juce::MidiBuffer CompanionProcessor::changeHardwareOutput(bool ready)
+{
+    const juce::ScopedLock lock(getCallbackLock());
+    returnCalibration.cancel(calibrationNoteOff);
+    hardware.outputReady.store(ready);
+    auto releases=calibrationNoteOff;
+    calibrationNoteOff.clear();
+    return releases;
 }
 juce::var CompanionProcessor::state(bool includeRack) const
 {
@@ -575,7 +647,7 @@ bool CompanionProcessor::restore(const juce::var& json,bool notifyHost)
         for(const auto& bypass:*returnFxBypass.getArray())if(!bypass.isBool())return false;
     }
     auto set=[notifyHost](juce::AudioProcessorParameter* p,float value){if(notifyHost)p->setValueNotifyingHost(value);else p->setValue(value);};
-    recorder.stop();recordWithTransport.store((bool)json.getProperty("recordWithTransport",true));panic.store(true);keyboard.reset();lastError.clear();for(int i=0;i<8;++i)cc[(size_t)i].store(legacy->cc[(size_t)i]);
+    cancelReturnCalibration();recorder.stop();recordWithTransport.store((bool)json.getProperty("recordWithTransport",true));panic.store(true);keyboard.reset();lastError.clear();for(int i=0;i<8;++i)cc[(size_t)i].store(legacy->cc[(size_t)i]);
     auto oldMix=json.getProperty("mix",{}),oldRacks=json.getProperty("synthRacks",{});int defaults[]={0,1,2,0};int oldSelected=(bool)json.getProperty("hostSelected",false)?3:legacy->engine;
     for(int t=0;t<4;++t)
     {
@@ -626,7 +698,7 @@ bool CompanionProcessor::restore(const juce::var& json,bool notifyHost)
         }
         lastError+=returnRack.restore(returnFx);
     }
-    hardware.restore(json.getProperty("hardware",{}));lastSoundTrack.store(modern?(int)json["lastSoundTrack"]:!hostingEnabled?0:(bool)json.getProperty("hostSelected",false)?3:legacy->engine);selectTrack(selected);updateLatency();return true;
+    hardware.restore(json.getProperty("hardware",{}));lastSoundTrack.store(modern?(int)json["lastSoundTrack"]:!hostingEnabled?0:(bool)json.getProperty("hostSelected",false)?3:legacy->engine);selectTrack(selected);return true;
 }
 void CompanionProcessor::getStateInformation(juce::MemoryBlock& data){auto s=juce::JSON::toString(state(hostingEnabled));data.replaceAll(s.toRawUTF8(),(size_t)s.getNumBytesAsUTF8());}
 void CompanionProcessor::setStateInformation(const void* data,int bytes){restore(juce::JSON::parse(juce::String::fromUTF8(static_cast<const char*>(data),bytes)),false);}

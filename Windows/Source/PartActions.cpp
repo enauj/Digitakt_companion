@@ -37,5 +37,5 @@ juce::var CompanionProcessor::enginePreset(int t,const juce::String& name) const
 bool CompanionProcessor::loadEnginePreset(int t,const juce::var& v)
 {
     if(!juce::isPositiveAndBelow(t,4)||!v.isObject()||v["schema"].toString()!="dtx-engine-preset"||!v["version"].isInt()||(int)v["version"]!=1||!v["name"].isString()||v["name"].toString().length()>64)return false;EngineSettings s;if(!EngineSettings::parse(v["sound"],s))return false;
-    const juce::ScopedLock lock(getCallbackLock());pluginSources[(size_t)t].store(false);applyEngineSettings(t,s);trackPages[(size_t)t].store(0);if(track()==t)page.store(0);updateLatency();return true;
+    const juce::ScopedLock lock(getCallbackLock());pluginSources[(size_t)t].store(false);applyEngineSettings(t,s);trackPages[(size_t)t].store(0);if(track()==t)page.store(0);return true;
 }

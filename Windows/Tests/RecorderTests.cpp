@@ -136,5 +136,42 @@ int main(int argc,char** argv)
         take=record(true,false);
         require(!take.getChildFile("DT-Main.wav").existsAsFile(),"Main OFF preserves the original take contents");
     }
-    std::puts("PASS: odd rates, multipliers, mixer, MIDI outputs, generic 42-channel capture, 26 aligned stems, physical channel mapping, separate DT Main stereo takes, two tempo-aware CC lanes, missing inputs and overflow handling");return 0;
+    {
+        CompanionProcessor p;p.hostingEnabled=true;
+        RecorderDevice device;device.connected=true;device.name="Simulated Digitakt";
+        device.inputs={"Main L","Main R"};device.enabledInputs.setRange(0,2,true);
+        p.setRecorderDevice(device);p.setPlayConfigDetails(2,2,48000,512);p.prepareToPlay(48000,512);
+        p.hardware.outputReady.store(true);
+        require(p.startReturnCalibration(3,60).wasOk(),"calibration accepts a configured MIDI and audio path");
+        int elapsed=0,hitAt=-1,hitCount=0,offs=0;
+        p.sendMidiBlock=[&](juce::MidiBuffer& data,const juce::MidiBuffer&,double)
+        {
+            for(auto event:data)
+            {
+                if(event.getMessage().isNoteOn())
+                {
+                    require(event.getMessage().getChannel()==3&&event.getMessage().getNoteNumber()==60,"calibration uses selected MIDI trigger");
+                    hitAt=elapsed+event.samplePosition+600+hitCount++*4;
+                }
+                else if(event.getMessage().isNoteOff())++offs;
+            }
+        };
+        juce::AudioBuffer<float> audio(2,512);
+        juce::MidiBuffer midi;
+        auto block=[&]{
+            audio.clear();
+            if(hitAt>=elapsed&&hitAt<elapsed+512)audio.setSample(0,hitAt-elapsed,.5f);
+            p.processBlock(audio,midi);elapsed+=512;
+        };
+        for(int i=0;i<300;++i)block();
+        const auto result=p.returnCalibrationStatus();
+        require(result.state==CompanionProcessor::CalibrationState::ready&&hitCount==5&&offs==5,"calibration completes five balanced triggers");
+        require(std::abs(result.milliseconds-608.f/48)<.00001f&&p.alignmentMs.load()==0,"median round-trip is measured on the sample clock without changing settings");
+        require(p.applyReturnCalibration()&&std::abs(p.alignmentMs.load()-result.milliseconds)<.00001f,"apply updates the saved alignment");
+        require(p.startReturnCalibration(3,60).wasOk(),"another calibration can start");
+        hitAt=-1;p.sendMidiBlock={};
+        for(int i=0;i<40;++i)block();
+        require(p.returnCalibrationStatus().state==CompanionProcessor::CalibrationState::noSignal&&!p.applyReturnCalibration(),"silent return preserves previous alignment");
+    }
+    std::puts("PASS: recorder routing, stereo takes, MIDI lanes and measured Digitakt return calibration");return 0;
 }

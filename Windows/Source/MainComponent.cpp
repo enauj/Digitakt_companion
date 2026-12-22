@@ -201,6 +201,8 @@ void MainComponent::refreshPorts()
     auto* nextControl=open(ports.controlOut);
     auto* nextClock=ports.clockOut==ports.controlOut?nextControl:open(ports.clockOut);
     auto* previous=clockPort;
+    auto* previousControl=control;
+    juce::MidiBuffer calibrationReleases;
     bool external=processor.transport.source.load()==TransportClock::digitakt;
     bool stopExternal=external&&(syncChanged||(processor.relayClock.load()&&!ports.relay));
     bool stopPrevious=false;
@@ -208,16 +210,21 @@ void MainComponent::refreshPorts()
     {
         const juce::ScopedLock lock(processor.getCallbackLock());
         if(previous&&(previous!=nextClock||stopExternal))stopPrevious=sentStart.exchange(false);
-        if(control!=nextControl)processor.hardware.discardPending();
+        if(control!=nextControl)
+        {
+            calibrationReleases=processor.changeHardwareOutput(nextControl!=nullptr);
+            processor.hardware.discardPending();
+        }
         if(clockPort!=nextClock||stopExternal)processor.lastClockQueued.store(0);
         if(nextClock&&nextClock!=clockPort&&!external&&processor.transport.running.load())
             processor.transport.resumeOutput();
         control=nextControl;clockPort=nextClock;
-        processor.hardware.outputReady.store(control!=nullptr);
         processor.clockReady.store(clockPort!=nullptr);
         processor.relayClock.store(ports.relay);
         if(syncChanged&&external)processor.transport.reset();
     }
+    if(previousControl)
+        for(const auto event:calibrationReleases)previousControl->sendMessageNow(event.getMessage());
     if(previous&&(previous!=clockPort||stopExternal))
     {
         if(previous!=clockPort)previous->clearAllPendingMessages();

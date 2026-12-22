@@ -1,4 +1,5 @@
 #pragma once
+#include "ReturnCalibration.h"
 #include "PluginRack.h"
 #include "PatchState.h"
 #include "HardwareMidi.h"
@@ -124,7 +125,6 @@ public:
     juce::AudioProcessorParameter* controlParameter(int) const;
     juce::String loadPlugin(int,const HostedDescriptor&,int targetTrack=-1);
     void removePlugin(int,int targetTrack=-1);
-    void updateLatency();
     std::array<std::array<juce::AudioParameterFloat*,40>,4> trackSound;
     std::array<juce::AudioParameterFloat*,4> fmIndexDecay;
     std::array<juce::AudioParameterChoice*,4> engines;
@@ -179,6 +179,13 @@ public:
     bool isAudioPrepared() const {return audioPrepared.load();}
     std::atomic<bool> monitorEnabled {false};
     std::atomic<float> monitorGain {1},alignmentMs {0},monitorPeak {0};
+    using CalibrationState=companion::ReturnCalibration::State;
+    struct CalibrationStatus {CalibrationState state;int hits;float milliseconds;};
+    CalibrationStatus returnCalibrationStatus() const;
+    juce::Result startReturnCalibration(int midiChannel,int midiNote);
+    bool applyReturnCalibration();
+    void cancelReturnCalibration();
+    juce::MidiBuffer changeHardwareOutput(bool ready);
     juce::MidiKeyboardState keyboard;
     std::atomic<int> page {0};
     std::atomic<bool> panic {false};
@@ -194,7 +201,7 @@ private:
         explicit LocalTransport(CompanionProcessor& p):owner(p){}
         juce::Optional<PositionInfo> getPosition() const override {PositionInfo i;i.setBpm(owner.bpm.load());i.setPpqPosition(owner.beats.load());i.setIsPlaying(owner.playing.load());i.setTimeSignature(TimeSignature{4,4});return i;}
     } localTransport {*this};
-    static constexpr int maximumDelay=192000;
+    static constexpr int maximumDelay=PluginRack::maximumDelay;
     std::array<void*,4> synths {};
     std::array<juce::AudioBuffer<float>,4> audio,alignment;
     juce::AudioBuffer<float> inputAudio,inputDelay;
@@ -205,6 +212,9 @@ private:
     std::atomic<bool> legacyMonitorInputs {false};
     std::array<juce::MidiBuffer,2> curveRecord;
     juce::MidiBuffer curveOutput;
+    companion::ReturnCalibration returnCalibration;
+    std::array<int,2> calibrationInputs {{-1,-1}};
+    juce::MidiBuffer calibrationNoteOff;
     std::array<int,2> lastCurveValue {{-1,-1}},lastCurveCC {{-1,-1}},lastCurveChannel {{-1,-1}};
     std::array<bool,2> lastCurveEnabled {};
     int untilCurveCC=0;
@@ -227,10 +237,9 @@ private:
     struct ExtraMix { std::atomic<float> wet {1}, bypass {0}; };
     std::array<std::array<ExtraMix,2>,4> extraMix;
     std::array<std::atomic<bool>,inserts::count> returnBypassed {};
-    std::array<std::atomic<int>,4> trackLatency;
     juce::MidiBuffer returnMidi;
     PluginRack::Mix returnFxMix() const;
-    std::atomic<int> selectedTrack {0},lastSoundTrack {0},maximumLatency {0};
+    std::atomic<int> selectedTrack {0},lastSoundTrack {0};
     double rate=48000;
     int64_t sampleCounter=0;
     juce::AudioProcessorParameter* parameterFor(int t,int p,int slot) const;

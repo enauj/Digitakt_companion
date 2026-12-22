@@ -6,6 +6,25 @@ Open **MIX > RETURN FX**, or click **FX >** beside the return in COMP MIX. Choos
 
 The chain and bypass settings save with the project. Individual DT input files capture the device signal directly. Enable **Companion Mix** in Recorder Inputs to also capture the processed return with the Companion engines. The monitor compensates for reported return plug-in latency by delaying whichever paths arrive earlier. The relative timing adjustment remains available for physical routing.
 
+## Measure the Digitakt return
+
+1. In **Utility → MIDI I/O**, select the Digitakt as **MIDI Out**. In
+   **Recorder**, assign the stereo monitor inputs and enable them in **Audio**.
+2. Stop transport and recording. Put a short, dry click on a Digitakt audio
+   track and keep the rest of the return quiet.
+3. In **Utility → Routing**, choose that track's MIDI channel and a note that
+   plays the click. Click **Measure**, then **Apply** once the result appears.
+
+Companion sends five MIDI notes and measures their arrival at the dry return.
+The median includes MIDI dispatch, the Digitakt's response, and the audio input
+path. It is an estimate for this MIDI-triggered setup. With externally sequenced
+material, use **Relative timing adjustment** to fine-tune by ear. Measure again
+after changing the audio device, buffer, or MIDI route.
+
+Reported plug-in latency is combined with this offset when aligning the four
+engine tracks and the monitored return. The optional **Companion Mix** records
+the aligned mix. Device stems and **DT-Main.wav** still capture the direct inputs.
+
 
 Track 8 has COMP MIX, DT MIX and REC pages. Close the previous Companion before
 opening the executable in dist/0.35.1. Only one standalone instance runs.

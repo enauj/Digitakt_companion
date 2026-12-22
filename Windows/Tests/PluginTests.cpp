@@ -301,6 +301,49 @@ static void returnFxChecks(const juce::File& delayedEffect,const juce::File& out
     p.reset();p.setReturnFxBypass(1,true);
     audio.clear();audio.setSample(0,0,.8f);midi.clear();p.processBlock(audio,midi);
     require(std::abs(audio.getSample(0,0)-.8f)<.00001f,"bypassing the insert removes its delay and keeps the dry return");
+    const auto delayed=std::dynamic_pointer_cast<ClapProcessor>(p.returnRack.instance(1));
+    using ChangeDelay=void(*)(const clap_plugin_t*,unsigned);
+    auto* extension=static_cast<const ChangeDelay*>(delayed->nativePlugin()->get_extension(delayed->nativePlugin(),"org.dtx.test.change-latency"));
+    require(extension!=nullptr,"dynamic latency fixture extension");
+    (*extension)(delayed->nativePlugin(),128);
+    pump();
+    p.setReturnFxBypass(1,false);
+    p.alignmentMs.store(1);
+    p.reset();reference->reset();
+    audio.clear();native.clear();audio.setSample(0,48,.8f);
+    midi.clear();midi.addEvent(juce::MidiMessage::noteOn(1,60,(juce::uint8)100),0);
+    referenceMidi=midi;
+    p.processBlock(audio,midi);reference->processBlock(native,referenceMidi);
+    for(int i=0;i<512;++i)
+        require(std::abs(audio.getSample(0,i)-(i>=176?native.getSample(0,i-176):0.f)-(i==176?injected:0.f))<.00001f,
+            "changed return latency and measured hardware offset align in the same block");
+    p.alignmentMs.store(0);
+    p.setReturnFxBypass(1,true);
+    PluginRack rack;
+    require(rack.load(1,effects.front()).isEmpty(),"load dynamic insert fixture");
+    const auto insert=std::dynamic_pointer_cast<ClapProcessor>(rack.instance(1));
+    (*extension)(insert->nativePlugin(),128);
+    pump();
+    PluginRack::Mix mix {};
+    mix[0]=2.f/3.f;mix[3]=1;mix[4]=.5f;mix[inserts::wet(1)]=.5f;
+    audio.clear();audio.setSample(0,0,.8f);midi.clear();
+    int samples=0;
+    rack.process(audio,midi,false,mix,nullptr,{},nullptr,nullptr,false,&samples);
+    require(samples==128,"rack reports the updated latency");
+    for(int i=0;i<512;++i)
+        require(std::abs(audio.getSample(0,i)-(i==128?.6f:0.f))<.00001f,"both dry and wet arrive at the updated latency");
+    require(p.loadPlugin(1,effects.front(),0).isEmpty(),"load delayed effect on a Companion engine");
+    const auto engineFx=std::dynamic_pointer_cast<ClapProcessor>(p.rackForTrack(0).instance(1));
+    (*extension)(engineFx->nativePlugin(),128);
+    pump();
+    p.reset();reference->reset();
+    audio.clear();native.clear();audio.setSample(0,0,.8f);
+    midi.clear();midi.addEvent(juce::MidiMessage::noteOn(1,60,(juce::uint8)100),0);
+    referenceMidi=midi;
+    p.processBlock(audio,midi);reference->processBlock(native,referenceMidi);
+    for(int i=0;i<512;++i)
+        require(std::abs(audio.getSample(0,i)-(i>=128?.5f*native.getSample(0,i-128):0.f)-(i==128?.8f:0.f))<.00001f,
+            "a live engine latency change delays the monitored Digitakt return by the matching amount");
     p.selectTrack(7);p.setPage(0);
     PixelEditor editor(p);
     auto pos=editor.coreToView({310.f,47.f});const auto now=juce::Time::getCurrentTime();

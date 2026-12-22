@@ -5,6 +5,7 @@
 class PluginRack
 {
 public:
+    static constexpr int maximumDelay=192000;
     using Mix=std::array<float,12>;
     using Offsets=std::array<float,inserts::parameters>;
     struct ModulationActivity
@@ -41,10 +42,18 @@ public:
     juce::String parameterID(int slot, int index) const;
     bool control(int slot, int index, float value, bool realtime = false,bool mapped=false);
     int parameterIndex(int slot, const juce::String& id) const;
-    int latency(bool hostedSource, const Mix& mix) const;
     juce::var save() const;
     juce::String restore(const juce::var&);
 private:
+    struct Latency final : juce::AudioProcessorListener
+    {
+        explicit Latency(std::shared_ptr<juce::AudioProcessor> processor);
+        ~Latency() override;
+        void audioProcessorParameterChanged(juce::AudioProcessor*,int,float) override {}
+        void audioProcessorChanged(juce::AudioProcessor*,const ChangeDetails&) override;
+        std::shared_ptr<juce::AudioProcessor> plugin;
+        std::atomic<int> samples {0};
+    };
     struct Slot
     {
         std::shared_ptr<juce::AudioProcessor> plugin;
@@ -53,8 +62,9 @@ private:
         std::array<juce::String,4> knobIds;
         juce::MemoryBlock missingState;
         juce::AudioBuffer<float> dry, delay;
-        int delayPosition = 0, delaySamples = 0;
-        void prepare(double, int);
+        std::unique_ptr<Latency> latency;
+        int delayPosition = 0,delayHistory=0;
+        void prepare(double, int,bool insert);
     };
     mutable juce::CriticalSection mutex;
     std::atomic<unsigned> loadedSlots {0};
