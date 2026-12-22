@@ -147,6 +147,7 @@ public:
     companion::BasicActivityMeters<64> inputMeters;
     HardwareMidi hardware;
     ModulationCurve modulation,modulation2;
+    std::array<std::atomic<int>,2> curveGrid {{1,1}};
     TransportClock transport;
     std::atomic<bool> relayClock {false},clockReady {false};
     std::atomic<juce::uint32> lastClockQueued {0};

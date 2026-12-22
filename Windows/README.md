@@ -155,7 +155,7 @@ base value and flashing does not write parameters, MIDI or project state.
 Right-click a sound tile, click its **...**, or right-click its page title to
 assign an engine. Right-click tracks 1–8 to set their input channels. Yellow title
 or Escape returns home. Space plays a test note on the last sound track; **!**
-sends panic. LOAD/SAVE stores projects; Utility opens device/routing/transport
+sends panic. LOAD/SAVE stores projects. **Ctrl+,** (**Cmd+,** on Mac) opens Utility for device/routing/transport
 settings. All four sound tracks keep sounding while you edit other pages.
 
 Native tracks use **OSC / FILT / AMP / FX** sections (FX is standalone-only).
@@ -224,6 +224,17 @@ slopes alter the response and level around cutoff. Slope and Synth glide can
 also be modulation destinations; Mode remains a manual voice setting.
 
 ## Modulation curve editors
+
+The **GRID** button on each curve's drawing page selects **8 × 4**, **16 × 8**,
+**32 × 16**, or **Snap off**. The project saves the choice independently for
+MOD 1 and MOD 2. Drag a vertex, double-click to add one, or use **POINT X**
+and **POINT Y** to snap to the grid. Hold **Alt** (**Option** on Mac) for
+temporary free movement.
+
+Hold **Ctrl** or **Cmd** while dragging a knob to snap it to useful values.
+Curve and LFO rates step through common beat lengths in BPM mode and
+common frequencies in free mode. Other controls use their native steps where
+available. **Shift** still gives fine adjustment.
 
 Each editor has four section buttons: **CURVE / ASSIGN / LFO / MIDI**.
 CURVE and ASSIGN each contain two pages; LFO contains four. Click the selected

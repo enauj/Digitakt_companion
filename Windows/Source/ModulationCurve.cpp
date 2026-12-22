@@ -62,11 +62,24 @@ int ModulationCurve::controlCC(int p,int slot) const
     if(p==6){static const int cc[]={16,96,102,97,110,98,-1,-1};return cc[slot];}
     return companion::midi::modCC(p,slot);
 }
-void ModulationCurve::movePoint(int index,float x,float y)
+void ModulationCurve::movePoint(int index,float x,float y,int xDivisions,int yDivisions)
 {
     if(!std::isfinite(x)||!std::isfinite(y))return;const juce::ScopedLock lock(mutex);
     if(!juce::isPositiveAndBelow(index,shape.count))return;
-    auto& p=shape.points[(size_t)index];p.x=index==0?0:index==shape.count-1?1:juce::jlimit(shape.points[(size_t)index-1].x+.005f,shape.points[(size_t)index+1].x-.005f,x);p.y=juce::jlimit(0.f,1.f,y);
+    auto& p=shape.points[(size_t)index];
+    if(index>0&&index<shape.count-1)
+    {
+        const float minimum=shape.points[(size_t)index-1].x+.005f;
+        const float maximum=shape.points[(size_t)index+1].x-.005f;
+        if(xDivisions>0)
+        {
+            const int first=(int)std::ceil(minimum*xDivisions),last=(int)std::floor(maximum*xDivisions);
+            if(first<=last)p.x=juce::jlimit(first,last,juce::roundToInt(juce::jlimit(0.f,1.f,x)*xDivisions))/(float)xDivisions;
+        }
+        else p.x=juce::jlimit(minimum,maximum,x);
+    }
+    y=juce::jlimit(0.f,1.f,y);
+    p.y=yDivisions>0?juce::roundToInt(y*yDivisions)/(float)yDivisions:y;
 }
 int ModulationCurve::addPoint(float x,float y)
 {

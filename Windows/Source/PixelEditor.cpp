@@ -43,6 +43,7 @@ const char* hardwarePages[]={"DELAY","REVERB","DLY SEND","REV SEND"};
 const char* modPages[]={"CURVE","CURVE","ASSIGN","ASSIGN","LFO","LFO","MIDI","LFO","LFO"};
 const char* mixerPages[]={"COMP MIX","DT MIX","REC","RETURN FX"};
 juce::Rectangle<int> returnFxButton(){return {280,39,66,17};}
+const juce::Rectangle<int> curveGridButton{365,231,102,22};
 juce::Rectangle<int> recorderButton(int i)
 {
     if(i==0)return {15,53,172,40};
@@ -515,7 +516,11 @@ void PixelEditor::drawRoutes(juce::Graphics& g,int page)
 void PixelEditor::drawCurve(juce::Graphics& g)
 {
     auto shape=processor.currentModulation().snapshot();auto effective=processor.currentModulation().effectiveSnapshot();g.setColour(dim);g.drawRect(25,49,431,104);
-    for(int x=0;x<=8;++x)g.drawVerticalLine(25+x*430/8,50,152);for(int y=0;y<=4;++y)g.drawHorizontalLine(50+y*101/4,25,455);
+    const int choice=processor.curveGrid[(size_t)processor.track()-4].load();
+    const auto [columns,rows]=companion::modui::grids[(size_t)choice];
+    for(int x=1;x<columns;++x){g.setColour(x%4==0?dim:juce::Colour(0xff403707));g.drawVerticalLine(25+juce::roundToInt(x*430.f/columns),50,152);}
+    for(int y=1;y<rows;++y){g.setColour(y%4==0||y==rows/2?dim:juce::Colour(0xff403707));g.drawHorizontalLine(151-juce::roundToInt(y*100.f/rows),25,455);}
+    g.setColour(dim);
     int vertex=shape.points[(size_t)juce::jlimit(0,shape.count-1,processor.currentModulation().selectedPoint.load())].id;pixels::centred(g,"V"+juce::String(vertex+1)+" / X CC"+juce::String(companion::midi::vertexCC(vertex,0))+" / Y CC"+juce::String(companion::midi::vertexCC(vertex,1))+" / BEND CC"+juce::String(companion::midi::vertexCC(vertex,2))+" / CH"+juce::String(processor.controlChannel()),240,40,1);
     bool changed=false;for(int i=0;i<shape.count;++i){auto a=shape.points[(size_t)i],b=effective.points[(size_t)i];changed|=std::abs(a.x-b.x)>.0001f||std::abs(a.y-b.y)>.0001f||std::abs(a.bend-b.bend)>.0001f;}
     auto plot=[](const ModulationCurve::Shape& s,juce::Path& path)
@@ -587,7 +592,10 @@ void PixelEditor::drawCurve(juce::Graphics& g)
     g.setColour(yellow);if(processor.currentModulation().enabled.load())g.drawVerticalLine(25+juce::roundToInt(processor.currentModulation().phase.load()*430),50,152);
     g.setColour(dim);pixels::centred(g,"BRIGHT: YOUR CURVE / DIM: LFO RESULT",240,160,1);g.setColour(yellow);
     for(int i=0;i<3;++i){knob(g,65+i*117,187,processor.controlValue(i),true,processor.controlName(i),processor.controlText(i),17,controlFlash(i));drawAddress(g,i,65+i*117,247);}
-    bool preview=lfoPreview[(size_t)processor.track()-4];g.setColour(dim);g.drawRect(365,172,102,56);pixels::centred(g,"LFO PREVIEW",416,181,1);pixels::centred(g,preview?(changed?"ON / DIM":"NO CHANGE"):"HIDDEN",416,196,1);pixels::centred(g,"CLICK TO TOGGLE",416,213,1);pixels::centred(g,"DBL CLICK: ADD",416,237,1);
+    bool preview=lfoPreview[(size_t)processor.track()-4];g.setColour(dim);g.drawRect(365,172,102,56);pixels::centred(g,"LFO PREVIEW",416,181,1);pixels::centred(g,preview?(changed?"ON / DIM":"NO CHANGE"):"HIDDEN",416,196,1);pixels::centred(g,"CLICK TO TOGGLE",416,213,1);
+    g.drawRect(curveGridButton);
+    g.setColour(choice==0?dim:yellow);
+    pixels::centred(g,choice==0?"SNAP OFF":"GRID "+juce::String(columns)+"X"+juce::String(rows),416,238);
     g.setColour(dim);pixels::centred(g,(processor.currentModulation().enabled.load()?"MOD ON":"MOD OFF")+juce::String(" / CLICK HERE TO TOGGLE / PRESS R TO RESTART"),240,259,1);g.setColour(yellow);
 }
 void PixelEditor::drawEnvelope(juce::Graphics& g)
@@ -1013,6 +1021,23 @@ int PixelEditor::pointAt(juce::Point<int> p) const
 {
     auto s=processor.currentModulation().snapshot();for(int i=0;i<s.count;++i){int x=25+juce::roundToInt(s.points[(size_t)i].x*430),y=151-juce::roundToInt(s.points[(size_t)i].y*100);if(p.getDistanceSquaredFrom({x,y})<=81)return i;}return -1;
 }
+void PixelEditor::showCurveGridMenu(int track)
+{
+    juce::PopupMenu menu;
+    menu.addSectionHeader("Curve grid");
+    const int selected=processor.curveGrid[(size_t)track-4].load();
+    for(size_t i=0;i<companion::modui::grids.size();++i)
+    {
+        const auto [columns,rows]=companion::modui::grids[i];
+        menu.addItem((int)i+1,i==0?"Snap off":juce::String(columns)+" × "+juce::String(rows),true,(int)i==selected);
+    }
+    menu.showMenuAsync(menuOptions(),[safe=juce::Component::SafePointer<PixelEditor>(this),track](int choice)
+    {
+        if(!safe||choice==0)return;
+        safe->processor.curveGrid[(size_t)track-4].store(choice-1);
+        safe->repaint();
+    });
+}
 int PixelEditor::knobAt(juce::Point<int> p) const
 {
     if(p.x<0||p.x>=480)return -1;
@@ -1032,7 +1057,8 @@ void PixelEditor::mouseDown(const juce::MouseEvent& e)
 {
 
     grabKeyboardFocus();auto p=logical(e.getEventRelativeTo(this).position);
-    if(e.mods.isPopupMenu())
+    if(e.mods.isPopupMenu()&&!(e.mods.isLeftButtonDown()&&e.mods.isCtrlDown()
+                               &&!e.mods.isRightButtonDown()&&knobAt(p)>=0&&processor.track()!=7))
     {
 
         const int track=processor.track(),page=processor.page.load();
@@ -1151,6 +1177,7 @@ void PixelEditor::mouseDown(const juce::MouseEvent& e)
         processor.setPage(CompanionProcessor::returnFxPage);updateNavigation();repaint();return;
     }
     if(track==6&&p.y>=38&&p.y<53){utility();return;}
+    if(processor.isModTrack()&&page==0&&curveGridButton.contains(p)){showCurveGridMenu(track);return;}
     if(processor.isModTrack()&&page==0&&juce::Rectangle<int>(365,172,102,56).contains(p)){auto index=(size_t)track-4;lfoPreview[index]=!lfoPreview[index];repaint();return;}
     if(processor.isModTrack()&&page==0&&p.y>=255&&p.y<270){auto& mod=processor.currentModulation();mod.enabled.store(!mod.enabled.load());repaint();return;}
     if(processor.isModTrack()&&page==0&&p.y>=43&&p.y<=157)
@@ -1211,21 +1238,76 @@ void PixelEditor::mouseDown(const juce::MouseEvent& e)
         if(track<4||track==7)processor.beginGesture(slot);
     }
 }
+float PixelEditor::snapKnob(int slot,float value,int delta) const
+{
+    using namespace companion::modui;
+    const int page=processor.page.load();
+    if(processor.isModTrack())
+    {
+        if(slot==0&&(page==1||lfoIndex(page)>=0))
+            return steppedRate(processor.currentModulation(),page,dragValue,delta);
+        if(control(page,slot).multiplier())return snapGrid(value,29);
+        if(lfoIndex(page)>=0)
+        {
+            constexpr int steps[]={0,29,3,24,8,8,2,8};
+            return snapGrid(value,steps[slot]);
+        }
+        if(page==6&&slot>=1&&slot<=2)return snapGrid(value,slot==1?119:15);
+        return snapGrid(value,8);
+    }
+    if(processor.track()<4&&!processor.isPluginTrack()&&page<3)
+    {
+        const int index=companion::parameterIndex(processor.engine(),page,slot);
+        if(page>0&&slot<4&&slot!=2&&processor.envelopeSync[(size_t)processor.track()][page-1].load())
+            return snapGrid(value,15);
+        if(companion::discreteSteps(index)>1)return snapGrid(value,companion::discreteSteps(index)-1);
+        if(index==0||index==1||index==10)return snapGrid(value,index==10?2:3);
+    }
+    if(auto* parameter=processor.controlParameter(slot);parameter&&parameter->isDiscrete()&&parameter->getNumSteps()>1)
+        return snapGrid(value,parameter->getNumSteps()-1);
+    return snapGrid(value,20);
+}
 void PixelEditor::mouseDrag(const juce::MouseEvent& e)
 {
     auto p=logical(e.position);
-    if(dragPoint>=0){processor.currentModulation().movePoint(dragPoint,(p.x-25)/430.f,(151-p.y)/100.f);repaint();return;}
+    if(dragPoint>=0)
+    {
+        const auto index=(size_t)processor.track()-4;
+        const auto choice=e.mods.isAltDown()?0:processor.curveGrid[index].load();
+        const auto grid=companion::modui::grids[(size_t)choice];
+        processor.currentModulation().movePoint(dragPoint,(p.x-25)/430.f,(151-p.y)/100.f,choice?grid[0]:0,choice?grid[1]:0);
+        repaint();return;
+    }
     if(dragSlot<0)return;
     if(processor.track()==7&&processor.page.load()==1&&dragOrigin.y==p.y&&!processor.hardware.levelKnown[(size_t)dragSlot].load())return;
     float travel=processor.track()==7?(float)faderTravel:130.f;
-    float v=dragValue+(dragOrigin.y-p.y)/(e.mods.isShiftDown()?900.f:travel);
+    const int delta=dragOrigin.y-p.y;
+    const bool snap=processor.track()!=7&&!e.mods.isAltDown()&&(e.mods.isCtrlDown()||e.mods.isCommandDown());
+    float v=dragValue+delta/(e.mods.isShiftDown()&&!snap?900.f:travel);
     int lfo=companion::modui::lfoIndex(processor.page.load());
+    if(processor.isModTrack()&&processor.page.load()==0&&(dragSlot==1||dragSlot==2))
+    {
+        const int choice=processor.curveGrid[(size_t)processor.track()-4].load();
+        if(!e.mods.isAltDown()&&(choice!=0||snap))
+        {
+            auto& curve=processor.currentModulation();
+            const auto shape=curve.snapshot();
+            const int index=juce::jlimit(0,shape.count-1,curve.selectedPoint.load());
+            const auto point=shape.points[(size_t)index];
+            const auto [columns,rows]=companion::modui::grids[(size_t)choice];
+            curve.movePoint(index,dragSlot==1?v:point.x,dragSlot==2?v:point.y,dragSlot==1?columns:0,dragSlot==2?rows:0);
+            repaint();return;
+        }
+    }
     if(processor.isModTrack()&&lfo>=0&&dragSlot==4)
     {
         auto& source=processor.currentModulation().lfos[lfo];
-        source.engineAmount.store(juce::jlimit(-1.f,1.f,dragValue+2*(v-dragValue)));
+        float amount=juce::jlimit(-1.f,1.f,dragValue+2*(v-dragValue));
+        if(snap)amount=2*companion::modui::snapGrid((amount+1)*.5f,8)-1;
+        source.engineAmount.store(amount);
         source.enabled.store(true);repaint();return;
     }
+    if(snap)v=snapKnob(dragSlot,v,delta);
     if(processor.track()==6)processor.hardware.edit(processor.page.load(),dragSlot,v);else processor.setControl(dragSlot,v);
     repaint();
 }
@@ -1233,11 +1315,31 @@ void PixelEditor::mouseUp(const juce::MouseEvent&){refreshIndicators();if(dragSl
 void PixelEditor::mouseDoubleClick(const juce::MouseEvent& e)
 {
     if(e.mods.isPopupMenu())return;
-    auto p=logical(e.position);if(p.x<0||p.x>=480||p.y<0||p.y>=300)return;if(!home&&processor.isModTrack()&&processor.page.load()==0&&p.y>=49&&p.y<=152){if(pointAt(p)<0&&processor.currentModulation().addPoint((p.x-25)/430.f,(151-p.y)/100.f)<0){toast=processor.currentModulation().snapshot().count>=8?"MAXIMUM 8 VERTICES":"POINT TOO CLOSE TO NEIGHBOUR";toastTicks=60;}repaint();return;}
+    auto p=logical(e.position);if(p.x<0||p.x>=480||p.y<0||p.y>=300)return;
+    if(!home&&processor.isModTrack()&&processor.page.load()==0&&juce::Rectangle<int>(25,49,431,104).contains(p))
+    {
+        float x=(p.x-25)/430.f,y=(151-p.y)/100.f;
+        const int choice=processor.curveGrid[(size_t)processor.track()-4].load();
+        if(choice!=0&&!e.mods.isAltDown())
+        {
+            const auto [columns,rows]=companion::modui::grids[(size_t)choice];
+            x=companion::modui::snapGrid(x,columns);
+            y=companion::modui::snapGrid(y,rows);
+        }
+        if(pointAt(p)<0&&processor.currentModulation().addPoint(x,y)<0)
+        {
+            toast=processor.currentModulation().snapshot().count>=8?"MAXIMUM 8 VERTICES":"POINT TOO CLOSE TO NEIGHBOUR";toastTicks=60;
+        }
+        repaint();return;
+    }
     int slot=knobAt(p);if(slot>=0&&!e.mods.isPopupMenu())processor.resetControl(processor.track(),processor.page.load(),slot);repaint();
 }
 bool PixelEditor::keyPressed(const juce::KeyPress& key)
 {
+    if(key.getKeyCode()==','&&(key.getModifiers().isCtrlDown()||key.getModifiers().isCommandDown()))
+    {
+        utility();return true;
+    }
     if(key==juce::KeyPress::escapeKey&&adventureIsOpen()){closeAdventure();return true;}
     if(key.getTextCharacter()=='t'||key.getTextCharacter()=='T'){transportSettings();return true;}
     if(key==juce::KeyPress::escapeKey){showHome();return true;}if(key.getTextCharacter()=='r'||key.getTextCharacter()=='R'){processor.currentModulation().restart();return true;}

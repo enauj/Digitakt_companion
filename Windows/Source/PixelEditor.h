@@ -54,6 +54,8 @@ private:
     void drawBezel(juce::Graphics&);
     void drawRoutes(juce::Graphics&,int page);
     void drawCurve(juce::Graphics&);
+    void showCurveGridMenu(int track);
+    float snapKnob(int slot,float value,int delta) const;
     void drawEnvelope(juce::Graphics&);
     void drawFilter(juce::Graphics&);
     void drawRecorderMeters(juce::Graphics&,const RecorderDevice&,const RecorderRouting::Plan&,std::array<int,2> main);

@@ -7,6 +7,35 @@
 namespace companion::modui
 {
 inline int lfoIndex(int page){return page==4?0:page==5?1:page==7?2:page==8?3:-1;}
+// A zero choice shows the coarse guides with snapping disabled.
+inline constexpr std::array<std::array<int,2>,4> grids {{{8,4},{8,4},{16,8},{32,16}}};
+inline float snapGrid(float value,int divisions)
+{
+    return juce::roundToInt(juce::jlimit(0.f,1.f,value)*divisions)/(float)divisions;
+}
+
+inline float steppedRate(const ModulationCurve& curve,int page,float start,int delta)
+{
+    const int lfo=lfoIndex(page);
+    const bool sync=lfo<0?curve.sync.load():curve.lfos[(size_t)lfo].sync.load();
+    constexpr std::array<double,14> beats {.25,.5,.75,1,1.5,2,3,4,6,8,12,16,24,32};
+    constexpr std::array<double,13> hz {.02,.05,.1,.125,.25,.5,1,2,3,4,6,8,12};
+    std::array<float,16> values {};
+    int count=0;
+    if(sync)
+        for(double length:beats)values[(size_t)count++]=(float)((length*4-1)/127);
+    else
+    {
+        const double minimum=lfo<0?.05:.02,range=lfo<0?240.:1000.;
+        for(double frequency:hz)
+            if(frequency>=minimum)values[(size_t)count++]=juce::jlimit(0.f,1.f,(float)(std::log(frequency/minimum)/std::log(range)));
+        if(values[(size_t)count-1]<1.f)values[(size_t)count++]=1.f;
+    }
+    int best=0;
+    for(int i=1;i<count;++i)
+        if(std::abs(values[(size_t)i]-start)<std::abs(values[(size_t)best]-start))best=i;
+    return values[(size_t)juce::jlimit(0,count-1,best+juce::roundToInt(delta/8.f))];
+}
 inline int lfoPage(int index){return index<2?4+index:5+index;}
 inline int section(int page){return lfoIndex(page)>=0?2:page<4?page/2:3;}
 inline int sectionPages(int section){return section==2?4:section<2?2:1;}
