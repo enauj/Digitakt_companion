@@ -11,6 +11,30 @@ function Invoke-Checked {
     if ($LASTEXITCODE -ne 0) { throw "$Program failed with exit code $LASTEXITCODE" }
 }
 
+function Install-UserClap {
+    param([string]$Source, [string]$PluginDirectory)
+    if ([string]::IsNullOrWhiteSpace($PluginDirectory)) {
+        throw 'Cannot find the per-user CLAP directory.'
+    }
+
+    [IO.Directory]::CreateDirectory($PluginDirectory) | Out-Null
+    $target = Join-Path $PluginDirectory ([IO.Path]::GetFileName($Source))
+    $staged = Join-Path $PluginDirectory ('.dtx-install-' + [guid]::NewGuid().ToString('N'))
+    $backup = "$staged.backup"
+    try {
+        [IO.File]::Copy($Source, $staged)
+        if ([IO.File]::Exists($target)) {
+            [IO.File]::Replace($staged, $target, $backup)
+        } else {
+            [IO.File]::Move($staged, $target)
+        }
+    } finally {
+        if ([IO.File]::Exists($staged)) { [IO.File]::Delete($staged) }
+    }
+    if ([IO.File]::Exists($backup)) { [IO.File]::Delete($backup) }
+    Write-Host "Installed CLAP at $target"
+}
+
 $buildDir = Join-Path $PSScriptRoot $(if ($DSPOnly) { 'build-dsp' } else { 'build' })
 $juceDir = Join-Path $PSScriptRoot 'third_party/JUCE'
 $clapDir = Join-Path $PSScriptRoot 'third_party/clap-juce-extensions'
@@ -75,5 +99,10 @@ if (-not $DSPOnly) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'VALIDATION.md') -Destination $destination -Force
     }
     Copy-Item -LiteralPath (Join-Path $juceDir 'LICENSE.md') -Destination (Join-Path $destination 'JUCE-LICENSE.md') -Force
+    $localAppData = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    if ([string]::IsNullOrWhiteSpace($localAppData)) {
+        throw 'Cannot find your local application data folder to install the CLAP plugin.'
+    }
+    Install-UserClap -Source (Join-Path $pluginDestination 'DTX Companion.clap') -PluginDirectory (Join-Path $localAppData 'Programs/Common/CLAP')
     Write-Host "App ready: $destination\Digitakt Companion.exe"
 }

@@ -191,7 +191,8 @@ SDK, then run from this folder:
 ```
 
 The script builds the app and both plugin formats, runs the test suites and
-packages the outputs into `Windows/dist/`. Use `-DSPOnly` to build the native
+packages the outputs into `Windows/dist/`. It also installs the CLAP plugin in
+`%LOCALAPPDATA%\Programs\Common\CLAP`. Use `-DSPOnly` to build the native
 C audio engine and its tests without JUCE.
 
 ## Folder layout

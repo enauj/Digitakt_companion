@@ -3,7 +3,34 @@ set -euo pipefail
 
 usage() {
     echo "Usage: bash MacOS/build-macos.sh [native|arm64|x86_64|universal]"
+    echo "Installs DTX Companion.clap in ~/Library/Audio/Plug-Ins/CLAP after a successful build."
 }
+
+install_user_clap() (
+    local bundle=$1
+    local plugin_dir=$2
+    local name=${bundle##*/}
+    local destination="$plugin_dir/$name"
+    local staging
+    mkdir -p "$plugin_dir" || return 1
+    staging=$(mktemp -d "$plugin_dir/.dtx-install.XXXXXX") || return 1
+    trap 'rm -rf "$staging"' EXIT
+
+    ditto "$bundle" "$staging/new" || return 1
+    if [[ -e "$destination" || -L "$destination" ]]; then
+        mv "$destination" "$staging/previous" || return 1
+    fi
+    if ! mv "$staging/new" "$destination"; then
+        if [[ -e "$staging/previous" || -L "$staging/previous" ]]; then
+            if ! mv "$staging/previous" "$destination"; then
+                trap - EXIT
+                printf 'Previous CLAP bundle kept at %s\n' "$staging/previous" >&2
+            fi
+        fi
+        return 1
+    fi
+    printf 'Installed CLAP at %s\n' "$destination"
+)
 
 if [[ ${1:-} == --help ]]; then
     usage
@@ -105,4 +132,5 @@ cp "$clap_dir/LICENSE.md" "$dist/CLAP-ADAPTER-LICENSE.md"
 cp "$clap_dir/clap-libs/clap/LICENSE" "$dist/CLAP-SDK-LICENSE.txt"
 cp "$clap_dir/clap-libs/clap-helpers/LICENSE" "$dist/CLAP-HELPERS-LICENSE.txt"
 cp "$juce_dir/modules/juce_audio_processors_headless/format_types/VST3_SDK/LICENSE.txt" "$dist/VST3-SDK-LICENSE.txt"
+install_user_clap "$clap_bundle" "$HOME/Library/Audio/Plug-Ins/CLAP"
 printf 'macOS build ready at %s\n' "$dist"

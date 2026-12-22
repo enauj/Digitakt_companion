@@ -21,8 +21,12 @@ target can run on the build Mac.
 
 Open **Digitakt Companion.app** from the output folder. Allow audio input
 when macOS prompts, then choose the Digitakt or audio interface in
-**Utility → Audio**. The app uses Core Audio and Core MIDI. To use the
-plugins in a DAW, copy the complete bundles from `Plugins/` to the matching
-`VST3` or `CLAP` folder under `~/Library/Audio/Plug-Ins/`.
+**Utility → Audio**. The app uses Core Audio and Core MIDI.
+
+Each successful build installs or replaces `DTX Companion.clap` in
+`~/Library/Audio/Plug-Ins/CLAP/` and keeps a copy in the build output.
+Rescan plugins or reopen your DAW if it has already scanned the old build.
+For VST3, copy the complete bundle from `Plugins/` to
+`~/Library/Audio/Plug-Ins/VST3/`.
 
 The build is intended for local testing. [Function overview](../FUNCTION_OVERVIEW.md)

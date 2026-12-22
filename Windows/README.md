@@ -538,7 +538,9 @@ states are retained for later restore. Session state is saved on normal exit at
 `%APPDATA%/DigitaktCompanion/windows-session.json`.
 
 Use `build.ps1` to build/test/package the standalone, complete VST3 bundle and
-CLAP file in `dist/`. To package beside a running version, use
+CLAP file in `dist/`. Each successful full build also installs or replaces
+`DTX Companion.clap` in `%LOCALAPPDATA%\Programs\Common\CLAP`. Rescan plugins
+or reopen your DAW to pick up the new build. To package beside a running version, use
 `build.ps1 -PackageDirectory dist/0.17.0`. DSP-only builds use `build.ps1 -DSPOnly`. Pinned dependencies
 and license notices are in THIRD_PARTY.md; exact checks are in VALIDATION.md.
 Physical MIDI/audio loopback timing, firmware-specific display conversion,
