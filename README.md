@@ -4,6 +4,8 @@ A native Windows x64 standalone synth and VST3/CLAP instrument, controlled from
 Digitakt MIDI or a DAW. This folder contains the Windows project and its native
 C audio engine.
 
+[Function overview](FUNCTION_OVERVIEW.md)
+
 The original project source and documentation are licensed under the
 [MIT License](LICENSE), copyright 2026 Elias Naujoks. Third-party dependencies
 retain their own licenses; see [dependency notices](Windows/THIRD_PARTY.md).
