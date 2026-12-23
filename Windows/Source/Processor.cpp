@@ -579,6 +579,7 @@ juce::var CompanionProcessor::state(bool includeRack) const
     companion::PatchState legacy;legacy.engine=juce::jmin(2,engine(0));legacy.page=juce::jmin(2,page.load());legacy.channel=channel(0);for(int i=0;i<40;++i)legacy.parameters[(size_t)i]=sound[(size_t)i]->get();for(int i=0;i<8;++i)legacy.cc[(size_t)i]=cc[(size_t)i].load();
     auto json=legacy.toJson();auto* o=json.getDynamicObject();o->setProperty("layoutVersion",12);o->setProperty("recordWithTransport",recordWithTransport.load());
     juce::Array<juce::var> grids;for(const auto& grid:curveGrid)grids.add(grid.load());o->setProperty("curveGrid",grids);
+    juce::Array<juce::var> beatGrids;for(const auto& grid:curveBeatGrid)beatGrids.add(grid.load());o->setProperty("curveBeatGrid",beatGrids);
     juce::Array<juce::var> sourceMute;for(const auto& muted:hostedSourceMuted)sourceMute.add(muted.load());
     o->setProperty("hostedSourceMuted",sourceMute);o->setProperty("parts",parts->save(partSettings()));o->setProperty("selectedTrack",track());o->setProperty("lastSoundTrack",soundTrack());o->setProperty("modulation",modulation.save());o->setProperty("modulation2",modulation2.save());o->setProperty("hardware",hardware.save());o->setProperty("transportClock",transport.save());
     if(hostingEnabled&&includeRack)
@@ -648,14 +649,23 @@ bool CompanionProcessor::restore(const juce::var& json,bool notifyHost)
         for(const auto& bypass:*returnFxBypass.getArray())if(!bypass.isBool())return false;
     }
     auto set=[notifyHost](juce::AudioProcessorParameter* p,float value){if(notifyHost)p->setValueNotifyingHost(value);else p->setValue(value);};
-    const auto grids=json["curveGrid"];
-    if(json.hasProperty("curveGrid"))
+    auto validGrid=[&](const char* key,int choices)
     {
-        if(!grids.isArray()||grids.size()!=2)return false;
-        for(const auto& grid:*grids.getArray())
-            if(!grid.isInt()||!juce::isPositiveAndBelow((int)grid,(int)companion::modui::grids.size()))return false;
+        if(!json.hasProperty(key))return true;
+        const auto values=json[key];
+        if(!values.isArray()||values.size()!=2)return false;
+        for(const auto& value:*values.getArray())
+            if(!value.isInt()||!juce::isPositiveAndBelow((int)value,choices))return false;
+        return true;
+    };
+    if(!validGrid("curveGrid",(int)companion::modui::grids.size())||
+       !validGrid("curveBeatGrid",(int)companion::modui::beatGrids.size()))return false;
+    const auto grids=json["curveGrid"],beatGrids=json["curveBeatGrid"];
+    for(size_t i=0;i<curveGrid.size();++i)
+    {
+        curveGrid[i].store(grids.isArray()?(int)grids[(int)i]:1);
+        curveBeatGrid[i].store(beatGrids.isArray()?(int)beatGrids[(int)i]:0);
     }
-    for(size_t i=0;i<curveGrid.size();++i)curveGrid[i].store(grids.isArray()?(int)grids[(int)i]:1);
     cancelReturnCalibration();recorder.stop();recordWithTransport.store((bool)json.getProperty("recordWithTransport",true));panic.store(true);keyboard.reset();lastError.clear();for(int i=0;i<8;++i)cc[(size_t)i].store(legacy->cc[(size_t)i]);
     auto oldMix=json.getProperty("mix",{}),oldRacks=json.getProperty("synthRacks",{});int defaults[]={0,1,2,0};int oldSelected=(bool)json.getProperty("hostSelected",false)?3:legacy->engine;
     for(int t=0;t<4;++t)

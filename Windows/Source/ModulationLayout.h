@@ -9,9 +9,15 @@ namespace companion::modui
 inline int lfoIndex(int page){return page==4?0:page==5?1:page==7?2:page==8?3:-1;}
 // A zero choice shows the coarse guides with snapping disabled.
 inline constexpr std::array<std::array<int,2>,4> grids {{{8,4},{8,4},{16,8},{32,16}}};
-inline float snapGrid(float value,int divisions)
+struct BeatGrid {const char* label;int stepsPerBeat;};
+inline constexpr std::array<BeatGrid,5> beatGrids {{{"1/4",1},{"1/8",2},{"1/16",4},{"1/8T",3},{"1/16T",6}}};
+inline double timeGrid(const ModulationCurve& curve,int grid,int beatGrid)
 {
-    return juce::roundToInt(juce::jlimit(0.f,1.f,value)*divisions)/(float)divisions;
+    return grid!=0&&curve.sync.load()?curve.cycleBeats()*beatGrids[(size_t)beatGrid].stepsPerBeat:grids[(size_t)grid][0];
+}
+inline float snapGrid(float value,double divisions)
+{
+    return (float)juce::jlimit(0.,1.,std::round(juce::jlimit(0.f,1.f,value)*divisions)/divisions);
 }
 
 inline float steppedRate(const ModulationCurve& curve,int page,float start,int delta)

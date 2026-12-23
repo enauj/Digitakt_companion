@@ -148,6 +148,7 @@ public:
     HardwareMidi hardware;
     ModulationCurve modulation,modulation2;
     std::array<std::atomic<int>,2> curveGrid {{1,1}};
+    std::array<std::atomic<int>,2> curveBeatGrid {{0,0}};
     TransportClock transport;
     std::atomic<bool> relayClock {false},clockReady {false};
     std::atomic<juce::uint32> lastClockQueued {0};

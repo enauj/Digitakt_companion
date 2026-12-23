@@ -4,7 +4,20 @@ A native Windows x64 standalone synth and VST3/CLAP instrument, controlled from
 Digitakt MIDI or a DAW. This folder contains the Windows project and its native
 C audio engine.
 
-[Function overview](FUNCTION_OVERVIEW.md) · [Local macOS build guide](MacOS/README.md)
+[Function overview](FUNCTION_OVERVIEW.md)
+
+## Building on macOS
+
+Install the Xcode Command Line Tools (`xcode-select --install`) and CMake
+3.22 or newer. From the repository root, run:
+
+```bash
+bash MacOS/build-macos.sh
+```
+
+Add `universal` to build for Apple Silicon and Intel. Find the app and plugins
+in `MacOS/dist/<architecture>/`. The build also installs the CLAP plugin in your
+user plugin folder. [Full macOS build guide](MacOS/README.md)
 
 The original project source and documentation are licensed under the
 [MIT License](LICENSE), copyright 2026 Elias Naujoks. Third-party dependencies

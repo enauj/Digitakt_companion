@@ -62,7 +62,7 @@ int ModulationCurve::controlCC(int p,int slot) const
     if(p==6){static const int cc[]={16,96,102,97,110,98,-1,-1};return cc[slot];}
     return companion::midi::modCC(p,slot);
 }
-void ModulationCurve::movePoint(int index,float x,float y,int xDivisions,int yDivisions)
+void ModulationCurve::movePoint(int index,float x,float y,double xDivisions,int yDivisions)
 {
     if(!std::isfinite(x)||!std::isfinite(y))return;const juce::ScopedLock lock(mutex);
     if(!juce::isPositiveAndBelow(index,shape.count))return;
@@ -74,7 +74,7 @@ void ModulationCurve::movePoint(int index,float x,float y,int xDivisions,int yDi
         if(xDivisions>0)
         {
             const int first=(int)std::ceil(minimum*xDivisions),last=(int)std::floor(maximum*xDivisions);
-            if(first<=last)p.x=juce::jlimit(first,last,juce::roundToInt(juce::jlimit(0.f,1.f,x)*xDivisions))/(float)xDivisions;
+            if(first<=last)p.x=(float)(juce::jlimit(first,last,juce::roundToInt(juce::jlimit(0.f,1.f,x)*xDivisions))/xDivisions);
         }
         else p.x=juce::jlimit(minimum,maximum,x);
     }

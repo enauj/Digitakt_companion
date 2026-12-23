@@ -100,6 +100,25 @@ void runEditorActionsTests(const juce::File& folder)
         auto rateDown=event(65,100,juce::ModifierKeys::ctrlModifier),rateUp=event(65,92,juce::ModifierKeys::ctrlModifier);
         editor->mouseDown(rateDown);editor->mouseDrag(rateUp);editor->mouseUp(rateUp);
         check(p.modulation.cycleBeats()==6,"Ctrl drag steps from four to six beats on synced curve rate");
+        p.setPage(0);
+        p.modulation.speed.store(19.f/127);
+        p.modulation.multiplier.store(7.f/14);
+        p.curveBeatGrid[0].store(3);
+        check(p.modulation.cycleBeats()==2.5&&companion::modui::timeGrid(p.modulation,2,3)==7.5,
+              "synced grid applies the rate multiplier without rounding a partial subdivision");
+        auto tripletStart=event(146,79),tripletEnd=event(174,79);
+        editor->mouseDown(tripletStart);editor->mouseDrag(tripletEnd);editor->mouseUp(tripletEnd);
+        check(std::abs(p.modulation.snapshot().points[1].x-2.f/7.5f)<.00001f,
+              "triplet dragging stays on a beat line when the adjacent point blocks the closest line");
+        editor->mouseDoubleClick(event(262,128));
+        check(std::abs(p.modulation.snapshot().points[3].x-4.f/7.5f)<.00001f,
+              "inserting a vertex snaps to a triplet based on the effective cycle length");
+        check(copy->restore(p.state(false))&&copy->curveBeatGrid[0].load()==3&&copy->curveBeatGrid[1].load()==0,
+              "beat divisions save per curve");
+        auto legacyGrid=p.state(false);
+        legacyGrid.getDynamicObject()->removeProperty("curveBeatGrid");
+        check(copy->restore(legacyGrid)&&copy->curveBeatGrid[0].load()==0&&copy->curveGrid[0].load()==2,
+              "older projects keep their grid density and default to beat snapping in sync mode");
         p.setPage(4);p.modulation.lfos[0].sync.store(true);p.modulation.lfos[0].speed.store(7.f/127);
         editor->mouseDown(rateDown);editor->mouseDrag(rateUp);editor->mouseUp(rateUp);
         check(p.modulation.lfoCycleBeats(0)==3,"Ctrl drag steps from two to three beats on synced LFO rate");

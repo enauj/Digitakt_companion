@@ -225,11 +225,15 @@ also be modulation destinations; Mode remains a manual voice setting.
 
 ## Modulation curve editors
 
-The **GRID** button on each curve's drawing page selects **8 × 4**, **16 × 8**,
-**32 × 16**, or **Snap off**. The project saves the choice independently for
-MOD 1 and MOD 2. Drag a vertex, double-click to add one, or use **POINT X**
-and **POINT Y** to snap to the grid. Hold **Alt** (**Option** on Mac) for
-temporary free movement.
+In free mode, **GRID** selects **8 × 4**, **16 × 8**, **32 × 16**, or
+**Snap off**. In BPM mode, the horizontal grid follows the full curve length
+after the rate multiplier. Choose beats, eighths, sixteenths, eighth triplets,
+or sixteenth triplets and set the vertical divisions separately. A short final
+interval stays short if the cycle ends between grid lines. Grid settings save
+independently for MOD 1 and MOD 2.
+
+Drag a vertex, double-click to add one, or use **POINT X** and **POINT Y** to
+snap to the grid. Hold **Alt** (**Option** on Mac) for temporary free movement.
 
 Hold **Ctrl** or **Cmd** while dragging a knob to snap it to useful values.
 Curve and LFO rates step through common beat lengths in BPM mode and

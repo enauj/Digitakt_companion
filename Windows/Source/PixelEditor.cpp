@@ -516,9 +516,22 @@ void PixelEditor::drawRoutes(juce::Graphics& g,int page)
 void PixelEditor::drawCurve(juce::Graphics& g)
 {
     auto shape=processor.currentModulation().snapshot();auto effective=processor.currentModulation().effectiveSnapshot();g.setColour(dim);g.drawRect(25,49,431,104);
-    const int choice=processor.curveGrid[(size_t)processor.track()-4].load();
-    const auto [columns,rows]=companion::modui::grids[(size_t)choice];
-    for(int x=1;x<columns;++x){g.setColour(x%4==0?dim:juce::Colour(0xff403707));g.drawVerticalLine(25+juce::roundToInt(x*430.f/columns),50,152);}
+    const auto index=(size_t)processor.track()-4;
+    const int choice=processor.curveGrid[index].load(),beatChoice=processor.curveBeatGrid[index].load();
+    const bool musical=choice!=0&&processor.currentModulation().sync.load();
+    const auto beatGrid=companion::modui::beatGrids[(size_t)beatChoice];
+    const int rows=companion::modui::grids[(size_t)choice][1];
+    const double columns=companion::modui::timeGrid(processor.currentModulation(),choice,beatChoice);
+    // Thin dense views without changing the snap intervals.
+    const int stride=juce::jmax(1,(int)std::ceil(columns/108));
+    const int major=musical?beatGrid.stepsPerBeat:4;
+    for(int x=stride;x<columns;x+=stride)
+    {
+        const int pixel=juce::roundToInt(x*430/columns);
+        if(pixel>=430)break;
+        g.setColour(x%major==0?dim:juce::Colour(0xff403707));
+        g.drawVerticalLine(25+pixel,50,152);
+    }
     for(int y=1;y<rows;++y){g.setColour(y%4==0||y==rows/2?dim:juce::Colour(0xff403707));g.drawHorizontalLine(151-juce::roundToInt(y*100.f/rows),25,455);}
     g.setColour(dim);
     int vertex=shape.points[(size_t)juce::jlimit(0,shape.count-1,processor.currentModulation().selectedPoint.load())].id;pixels::centred(g,"V"+juce::String(vertex+1)+" / X CC"+juce::String(companion::midi::vertexCC(vertex,0))+" / Y CC"+juce::String(companion::midi::vertexCC(vertex,1))+" / BEND CC"+juce::String(companion::midi::vertexCC(vertex,2))+" / CH"+juce::String(processor.controlChannel()),240,40,1);
@@ -595,7 +608,8 @@ void PixelEditor::drawCurve(juce::Graphics& g)
     bool preview=lfoPreview[(size_t)processor.track()-4];g.setColour(dim);g.drawRect(365,172,102,56);pixels::centred(g,"LFO PREVIEW",416,181,1);pixels::centred(g,preview?(changed?"ON / DIM":"NO CHANGE"):"HIDDEN",416,196,1);pixels::centred(g,"CLICK TO TOGGLE",416,213,1);
     g.drawRect(curveGridButton);
     g.setColour(choice==0?dim:yellow);
-    pixels::centred(g,choice==0?"SNAP OFF":"GRID "+juce::String(columns)+"X"+juce::String(rows),416,238);
+    const auto gridLabel=musical?juce::String(beatGrid.label):juce::String((int)columns)+"X"+juce::String(rows);
+    pixels::centred(g,choice==0?"SNAP OFF":"GRID "+gridLabel,416,238);
     g.setColour(dim);pixels::centred(g,(processor.currentModulation().enabled.load()?"MOD ON":"MOD OFF")+juce::String(" / CLICK HERE TO TOGGLE / PRESS R TO RESTART"),240,259,1);g.setColour(yellow);
 }
 void PixelEditor::drawEnvelope(juce::Graphics& g)
@@ -1023,18 +1037,34 @@ int PixelEditor::pointAt(juce::Point<int> p) const
 }
 void PixelEditor::showCurveGridMenu(int track)
 {
+    using namespace companion::modui;
     juce::PopupMenu menu;
     menu.addSectionHeader("Curve grid");
-    const int selected=processor.curveGrid[(size_t)track-4].load();
-    for(size_t i=0;i<companion::modui::grids.size();++i)
+    const auto index=(size_t)track-4;
+    const int selected=processor.curveGrid[index].load(),beatChoice=processor.curveBeatGrid[index].load();
+    const bool synced=processor.currentModulation().sync.load();
+    menu.addItem(1,"Snap off",true,selected==0);
+    if(synced)
     {
-        const auto [columns,rows]=companion::modui::grids[i];
-        menu.addItem((int)i+1,i==0?"Snap off":juce::String(columns)+" × "+juce::String(rows),true,(int)i==selected);
+        const char* labels[]={"Beat (1/4)","Eighth (1/8)","Sixteenth (1/16)","Eighth triplet (1/8T)","Sixteenth triplet (1/16T)"};
+        for(size_t i=0;i<beatGrids.size();++i)menu.addItem(10+(int)i,labels[i],true,selected!=0&&(int)i==beatChoice);
+        menu.addSeparator();
     }
-    menu.showMenuAsync(menuOptions(),[safe=juce::Component::SafePointer<PixelEditor>(this),track](int choice)
+    for(size_t i=1;i<grids.size();++i)
+    {
+        const auto [columns,rows]=grids[i];
+        menu.addItem((int)i+1,synced?juce::String(rows)+" value divisions":juce::String(columns)+" × "+juce::String(rows),true,(int)i==selected);
+    }
+    menu.showMenuAsync(menuOptions(),[safe=juce::Component::SafePointer<PixelEditor>(this),index](int choice)
     {
         if(!safe||choice==0)return;
-        safe->processor.curveGrid[(size_t)track-4].store(choice-1);
+        auto& grid=safe->processor.curveGrid[index];
+        if(choice>=10)
+        {
+            safe->processor.curveBeatGrid[index].store(choice-10);
+            if(grid.load()==0)grid.store(1);
+        }
+        else grid.store(choice-1);
         safe->repaint();
     });
 }
@@ -1274,8 +1304,10 @@ void PixelEditor::mouseDrag(const juce::MouseEvent& e)
     {
         const auto index=(size_t)processor.track()-4;
         const auto choice=e.mods.isAltDown()?0:processor.curveGrid[index].load();
-        const auto grid=companion::modui::grids[(size_t)choice];
-        processor.currentModulation().movePoint(dragPoint,(p.x-25)/430.f,(151-p.y)/100.f,choice?grid[0]:0,choice?grid[1]:0);
+        auto& curve=processor.currentModulation();
+        const auto columns=companion::modui::timeGrid(curve,choice,processor.curveBeatGrid[index].load());
+        const int rows=companion::modui::grids[(size_t)choice][1];
+        curve.movePoint(dragPoint,(p.x-25)/430.f,(151-p.y)/100.f,choice?columns:0,choice?rows:0);
         repaint();return;
     }
     if(dragSlot<0)return;
@@ -1287,14 +1319,16 @@ void PixelEditor::mouseDrag(const juce::MouseEvent& e)
     int lfo=companion::modui::lfoIndex(processor.page.load());
     if(processor.isModTrack()&&processor.page.load()==0&&(dragSlot==1||dragSlot==2))
     {
-        const int choice=processor.curveGrid[(size_t)processor.track()-4].load();
+        const auto curveIndex=(size_t)processor.track()-4;
+        const int choice=processor.curveGrid[curveIndex].load();
         if(!e.mods.isAltDown()&&(choice!=0||snap))
         {
             auto& curve=processor.currentModulation();
             const auto shape=curve.snapshot();
             const int index=juce::jlimit(0,shape.count-1,curve.selectedPoint.load());
             const auto point=shape.points[(size_t)index];
-            const auto [columns,rows]=companion::modui::grids[(size_t)choice];
+            const auto columns=companion::modui::timeGrid(curve,juce::jmax(1,choice),processor.curveBeatGrid[curveIndex].load());
+            const int rows=companion::modui::grids[(size_t)choice][1];
             curve.movePoint(index,dragSlot==1?v:point.x,dragSlot==2?v:point.y,dragSlot==1?columns:0,dragSlot==2?rows:0);
             repaint();return;
         }
@@ -1319,14 +1353,17 @@ void PixelEditor::mouseDoubleClick(const juce::MouseEvent& e)
     if(!home&&processor.isModTrack()&&processor.page.load()==0&&juce::Rectangle<int>(25,49,431,104).contains(p))
     {
         float x=(p.x-25)/430.f,y=(151-p.y)/100.f;
-        const int choice=processor.curveGrid[(size_t)processor.track()-4].load();
+        const auto index=(size_t)processor.track()-4;
+        const int choice=processor.curveGrid[index].load();
+        auto& curve=processor.currentModulation();
         if(choice!=0&&!e.mods.isAltDown())
         {
-            const auto [columns,rows]=companion::modui::grids[(size_t)choice];
+            const auto columns=companion::modui::timeGrid(curve,choice,processor.curveBeatGrid[index].load());
+            const int rows=companion::modui::grids[(size_t)choice][1];
             x=companion::modui::snapGrid(x,columns);
             y=companion::modui::snapGrid(y,rows);
         }
-        if(pointAt(p)<0&&processor.currentModulation().addPoint(x,y)<0)
+        if(pointAt(p)<0&&curve.addPoint(x,y)<0)
         {
             toast=processor.currentModulation().snapshot().count>=8?"MAXIMUM 8 VERTICES":"POINT TOO CLOSE TO NEIGHBOUR";toastTicks=60;
         }

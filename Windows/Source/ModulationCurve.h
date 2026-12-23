@@ -38,7 +38,7 @@ public:
     void setVertexControl(int id,int dimension,float normalized);
     void queueVertexControl(int id,int dimension,float normalized);
     int controlCC(int page,int slot) const;
-    void movePoint(int, float x, float y,int xDivisions=0,int yDivisions=0);
+    void movePoint(int, float x, float y,double xDivisions=0,int yDivisions=0);
     int addPoint(float x,float y);
     void removePoint(int);
     void bendPoint(int,float);
